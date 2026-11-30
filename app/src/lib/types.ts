@@ -1,0 +1,131 @@
+export interface LonLat { lon: number; lat: number }
+export interface BBox { west: number; south: number; east: number; north: number }
+
+export interface Project {
+  id: string
+  name: string
+  center: LonLat
+  bbox: BBox
+  /** Longest side [km]. */
+  extent_km: number
+  width_km: number
+  height_km: number
+  created_at: string
+}
+
+export interface BackendStatus { version: string; db_ok: boolean; db_error: string | null; offline: boolean }
+
+export type FeatureKind = 'point' | 'line' | 'area'
+export interface UserLayer {
+  id: string
+  name: string
+  kind: 'drawn' | 'imported'
+  source: string | null
+  visible: boolean
+  opacity: number
+  sort: number
+  feature_count: number
+}
+export interface ImportReport { layer: UserLayer; imported: number; skipped: string[]; repaired: number }
+
+export interface UserFeature {
+  id: string
+  layer_id: string
+  kind: FeatureKind
+  name: string
+  geometry: import('geojson').Point | import('geojson').LineString | import('geojson').Polygon
+    | import('geojson').MultiPoint | import('geojson').MultiLineString | import('geojson').MultiPolygon
+  properties: Record<string, unknown>
+  length_m: number | null
+  area_m2: number | null
+}
+
+export interface DemSummary { source: string; tiles: number; resolution_m: [number, number] | null; bounds: BBox | null }
+export interface OsmCounts { roads: number; buildings: number; power: number; vegetation: number; buildings_height_estimated: number }
+export interface ImageryScene { provider: string; item_id: string; acquired_at: string; cloud_cover: number | null; tile_template: string }
+export interface LayerSummary { dem: DemSummary | null; dem_range: [number, number] | null; osm: OsmCounts; imagery: ImageryScene | null }
+
+export type FetchedLayer = 'dem' | 'osm' | 'imagery'
+export interface LayerProgress {
+  project_id: string
+  layer: FetchedLayer
+  state: 'loading' | 'ready' | 'failed' | 'offline'
+  message: string
+  done: number
+  total: number
+}
+
+// ---- RF assets (bp-world) and coverage (Sionna RT)
+export type RadioFunction = 'comms' | 'jam'
+export type Pattern = { type: 'omni' } | { type: 'sector'; beamwidth_deg: number }
+export type Strategy = { type: 'spot' } | { type: 'barrage' } | { type: 'sweep'; span_mhz: number }
+export type Role = 'provide_c2' | 'provide_data' | 'provide_relay' | 'deny_command' | 'deny_video' | 'deny_navigation' | 'deny_mesh' | 'unassigned'
+export interface Radio {
+  name: string
+  function: RadioFunction
+  enabled: boolean
+  pattern: Pattern
+  gain_dbi: number
+  azimuth_deg: number
+  freq_mhz: number
+  bandwidth_mhz: number
+  power_w: number
+  power_max_w: number
+  efficiency: number
+  role: Role
+  strategy: Strategy | null
+  required_sinr_db: number | null
+}
+export interface NodeSpec {
+  platform: 'mast' | 'vehicle' | 'airborne'
+  height_agl_m: number
+  max_height_m: number
+  power_budget_w: number
+  overhead_w: number
+  radios: Radio[]
+}
+export interface RfNode {
+  id: string
+  name: string
+  archetype: string | null
+  position: LonLat
+  spec: NodeSpec
+  draw_w: number | null
+  problems: string[]
+}
+export interface Archetype { id: string; name: string; description: string; node: NodeSpec }
+export interface EngineHealth { engine: string; contract: number; sionna_rt: string; mitsuba: string; drjit: string; variant: string; backend: string }
+export interface CoverageSettings {
+  /** quick: native first-order model (fast, Planning); sionna: ray tracing (Engineering). */
+  engine: 'quick' | 'sionna'
+  product: 'comms' | 'jamming' | 'radio'
+  node: string | null
+  radio: number | null
+  rx_height_m: number
+  cell_m: number | null
+  threshold_dbm: number
+  max_depth: number
+  samples_per_tx: number
+  diffraction: boolean
+  seed: number
+  band_mhz?: [number, number] | null
+  overrides?: { node: string; lon: number; lat: number }[]
+  key?: string | null
+}
+export interface CoverageResult {
+  project: string
+  key: string | null
+  product: string
+  bounds: BBox
+  nx: number
+  ny: number
+  cell_m: [number, number]
+  threshold_dbm: number
+  stats: { cells: number; above: number; above_minus10: number; above_plus10: number; no_path: number; min_dbm: number; max_dbm: number }
+  transmitters: number
+  model_card: [string, string][]
+  warnings: string[]
+  timing_s: number
+  image_png_b64: string
+}
+export interface Preview { product: 'comms' | 'jamming'; bounds: BBox; above: number; image_png_b64: string }

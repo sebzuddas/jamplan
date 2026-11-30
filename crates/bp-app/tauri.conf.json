@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Bullet Proof",
+  "identifier": "dev.bulletproof.app",
+  "build": {
+    "beforeDevCommand": { "script": "npm run dev", "cwd": "../../app" },
+    "beforeBuildCommand": { "script": "npm run build", "cwd": "../../app" },
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../../app/dist"
+  },
+  "app": {
+    "windows": [{ "title": "Bullet Proof", "width": 1440, "height": 900, "minWidth": 960, "minHeight": 600 }],
+    "security": {
+      "csp": "default-src 'self' bp: http://bp.localhost; img-src 'self' data: blob: bp: http://bp.localhost; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost bp: http://bp.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png"]
+  }
+}

@@ -1,0 +1,11 @@
+# Overlay for NVIDIA hosts (needs the NVIDIA Container Toolkit):
+#   docker compose -f docker/compose.yml -f docker/compose.gpu.yml --profile rf up -d sionna
+services:
+  sionna:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

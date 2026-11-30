@@ -1,0 +1,150 @@
+<script lang="ts">
+  import { app } from '../stores/app.svelte'
+  import { groupOf, layerById } from '../stores/layers.svelte'
+  import { features, fmtArea, fmtLength, patchUserLayer, removeFeature, removeUserLayer, renameFeature } from '../stores/features.svelte'
+  import { reloads } from '../project.svelte'
+  import { updateOsmFeature } from '../ipc'
+
+  const drawn = $derived(app.selection.kind === 'drawn' ? features.list.find((f) => f.id === (app.selection as { id: string }).id) : undefined)
+  const drawnLayer = $derived(drawn ? features.layers.find((l) => l.id === drawn.layer_id) : undefined)
+  const KIND = { point: 'Point', line: 'Line', area: 'Area' } as const
+  const fmtPos = ([lon, lat]: number[]) => `${lat.toFixed(6)}°, ${lon.toFixed(6)}°`
+
+  const layer = $derived(app.selection.kind === 'layer' ? layerById(app.selection.layerId) : undefined)
+  const statusText = { ready: 'Loaded', loading: 'Loading', failed: 'Failed', offline: 'Offline, not cached', empty: 'No data yet' } as const
+
+  const osm = $derived(app.selection.kind === 'feature' ? app.selection.osm : undefined)
+  const heightEditable = $derived(!!osm && (osm.layerId === 'buildings' || osm.layerId === 'vegetation'))
+  let editError = $state<string | null>(null)
+
+  async function saveOsm(patch: { heightM?: number; tags?: Record<string, string> }) {
+    if (!osm || app.selection.kind !== 'feature') return
+    editError = null
+    try {
+      await updateOsmFeature(osm.id, patch)
+      if (patch.heightM != null) Object.assign(osm, { height_m: patch.heightM, height_estimated: false })
+      if (patch.tags?.name != null) osm.name = patch.tags.name
+      osm.edited = true
+      reloads.osm++ // redraw tiles (3D heights) with the edit
+    } catch (e) {
+      editError = String(e)
+    }
+  }
+
+  function onHeight(e: Event) {
+    const v = Number((e.target as HTMLInputElement).value)
+    if (!Number.isFinite(v) || v < 0 || v >= 1000) {
+      editError = 'Height must be between 0 and 1000 m.'
+      return
+    }
+    void saveOsm({ heightM: v })
+  }
+</script>
+
+<section class="panel">
+  <header>Properties</header>
+  <div class="body">
+    {#if drawn}
+      <h3>{KIND[drawn.kind]}{drawnLayer?.kind === 'imported' ? ` in ${drawnLayer.name}` : ''}</h3>
+      <label class="field">Name
+        <input value={drawn.name} onchange={(e) => renameFeature(drawn.id, (e.target as HTMLInputElement).value)} />
+      </label>
+      <table>
+        <tbody>
+          {#if drawn.geometry.type === 'Point'}
+            <tr><th>Position</th><td>{fmtPos(drawn.geometry.coordinates)}</td></tr>
+          {:else if drawn.kind === 'line'}
+            <tr><th>Length</th><td>{fmtLength(drawn.length_m ?? 0)}</td></tr>
+          {:else if drawn.kind === 'area'}
+            <tr><th>Area</th><td>{fmtArea(drawn.area_m2 ?? 0)}</td></tr>
+            <tr><th>Perimeter</th><td>{fmtLength(drawn.length_m ?? 0)}</td></tr>
+          {/if}
+          {#each Object.entries(drawn.properties ?? {}).slice(0, 40) as [k, v] (k)}
+            <tr><th>{k}</th><td>{typeof v === 'object' ? JSON.stringify(v) : String(v)}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+      <p class="hint">Lengths and areas are measured on the WGS84 ellipsoid.</p>
+      <button class="danger" onclick={() => removeFeature(drawn.id)}>Delete {KIND[drawn.kind].toLowerCase()}</button>
+    {:else if app.selection.kind === 'feature'}
+      <h3>{layerById(app.selection.layerId)?.name ?? app.selection.layerId}{osm?.edited ? ' (edited)' : ''}</h3>
+      {#if osm}
+        <label class="field">Name
+          <input value={osm.name} placeholder="unnamed" onchange={(e) => saveOsm({ tags: { name: (e.target as HTMLInputElement).value } })} />
+        </label>
+        {#if heightEditable}
+          <label class="field">Height (m) {osm.height_estimated ? '· estimated' : osm.edited ? '· set by you' : '· tagged in OSM'}
+            <input type="number" min="0" max="999" step="0.5" value={osm.height_m ?? ''} onchange={onHeight} />
+          </label>
+        {/if}
+        {#if editError}<p class="err">{editError}</p>{/if}
+        <p class="hint">Edits are kept when OSM data is fetched again, and feed the RF model.</p>
+      {/if}
+      <table>
+        <tbody>
+          {#each Object.entries(app.selection.properties) as [k, v] (k)}
+            <tr><th>{k}</th><td>{String(v)}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    {:else if layer?.user}
+      {@const u = layer.user}
+      <h3>{u.kind === 'drawn' ? 'Drawn layer' : 'Imported layer'}</h3>
+      <label class="field">Name
+        <input value={u.name} onchange={(e) => patchUserLayer(u.id, { name: (e.target as HTMLInputElement).value })} />
+      </label>
+      <table>
+        <tbody>
+          <tr><th>Features</th><td>{u.feature_count}</td></tr>
+          {#if u.source}<tr><th>Source file</th><td>{u.source}</td></tr>{/if}
+          <tr><th>Opacity</th><td>{Math.round(layer.opacity * 100)} %</td></tr>
+        </tbody>
+      </table>
+      <button class="danger" onclick={() => removeUserLayer(u.id)}>Delete layer</button>
+    {:else if layer}
+      <h3>{layer.name}</h3>
+      <table>
+        <tbody>
+          <tr><th>Group</th><td>{groupOf(layer.id)?.name}</td></tr>
+          <tr><th>Status</th><td>{statusText[layer.status]}</td></tr>
+          {#if layer.note}<tr><th>Detail</th><td>{layer.note}</td></tr>{/if}
+          {#if layer.id === 'imagery' && app.summary?.imagery}
+            <tr><th>Scene</th><td>{app.summary.imagery.item_id}</td></tr>
+            <tr><th>Acquired</th><td>{app.summary.imagery.acquired_at}</td></tr>
+            <tr><th>Provider</th><td>{app.summary.imagery.provider}</td></tr>
+          {/if}
+          {#if layer.id === 'buildings' && app.summary}
+            <tr><th>Height estimated</th><td>{app.summary.osm.buildings_height_estimated} of {app.summary.osm.buildings}</td></tr>
+          {/if}
+          <tr><th>Visible</th><td>{layer.visible ? 'yes' : 'no'}</td></tr>
+          <tr><th>Opacity</th><td>{Math.round(layer.opacity * 100)} %</td></tr>
+        </tbody>
+      </table>
+    {:else if app.project}
+      <h3>{app.project.name}</h3>
+      <table>
+        <tbody>
+          <tr><th>Centre</th><td>{app.project.center.lat.toFixed(5)}°, {app.project.center.lon.toFixed(5)}°</td></tr>
+          <tr><th>Extent</th><td>{app.project.width_km.toFixed(2)} km × {app.project.height_km.toFixed(2)} km (W × H)</td></tr>
+          <tr><th>Created</th><td>{app.project.created_at}</td></tr>
+        </tbody>
+      </table>
+      <p class="hint">Click a feature or a layer to inspect it. In 2D, drag the site's handles to resize it (up to 25 km a side).</p>
+    {:else}
+      <p class="hint">No site open. Use <b>New site</b> to load an area.</p>
+    {/if}
+  </div>
+</section>
+
+<style>
+  .body { padding: 8px 10px; overflow: auto; }
+  h3 { margin: 0 0 8px; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 3px 4px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: normal; width: 40%; word-break: break-word; }
+  td { word-break: break-all; font-variant-numeric: tabular-nums; }
+  .hint { color: var(--muted); }
+  .err { color: #ff6b6b; margin: 0 0 6px; }
+  .field { display: flex; flex-direction: column; gap: 3px; color: var(--muted); margin-bottom: 8px; }
+  .danger { margin-top: 4px; border-color: #7a3030; color: #ff8a8a; }
+</style>

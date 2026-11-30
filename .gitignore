@@ -1,0 +1,6 @@
+/target
+node_modules/
+/app/dist
+/crates/bp-app/gen
+.env
+/docs/plans/

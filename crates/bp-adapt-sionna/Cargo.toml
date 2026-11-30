@@ -1,0 +1,13 @@
+[package]
+name = "bp-adapt-sionna"
+description = "Adapter for the Sionna RT engine container (ADR-0006/0007): contract v1 over loopback HTTP."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

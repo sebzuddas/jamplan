@@ -1,0 +1,45 @@
+# Development geodata store (ADR-0002). Data persists in the bp_pgdata volume.
+name: bulletproof
+services:
+  postgis:
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_USER: bp
+      POSTGRES_PASSWORD: bp
+      POSTGRES_DB: bulletproof
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - bp_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bp -d bulletproof"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  # RF engine: Sionna RT (ADR-0006). One container per simulator (ADR-0007). Started on demand:
+  #   docker compose -f docker/compose.yml --profile rf up -d sionna
+  # CPU (Dr.Jit LLVM) by default. On an NVIDIA host add the GPU with compose.gpu.yml.
+  sionna:
+    profiles: ["rf"]
+    build: ../engines/sionna
+    image: bulletproof/sionna:2.0.1
+    # Keep the desktop responsive: ray tracing on CPU takes every core and several GB otherwise.
+    # If a solve exceeds the memory limit, only this container is killed (and restarted).
+    cpus: ${BP_ENGINE_CPUS:-6}
+    mem_limit: ${BP_ENGINE_MEM:-6g}
+    environment:
+      BP_ENGINE_THREADS: ${BP_ENGINE_CPUS:-6}
+    ports:
+      - "127.0.0.1:8601:8601"
+    volumes:
+      - ${BP_SCENES_DIR:-~/.local/share/bullet-proof/scenes}:/scenes
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8601/health')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 6
+volumes:
+  bp_pgdata:

@@ -1,0 +1,21 @@
+:root {
+  --bg: #1e1f22; --panel: #2b2d31; --border: #3a3c42; --text: #e3e5e8; --muted: #9aa0a6;
+  --accent: #4c9aff; --selected: #34373d;
+  font-family: system-ui, sans-serif; font-size: 13px; color: var(--text); background: var(--bg);
+  color-scheme: dark;
+}
+html, body, #app { margin: 0; height: 100%; overflow: hidden; }
+button, input { font: inherit; }
+button { background: #383a40; color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 3px 10px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: #555861; }
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+input:not([type]), input[type='number'], input[type='text'] {
+  background: #1e1f22; color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px;
+}
+.panel > header { padding: 6px 10px; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--muted); border-bottom: 1px solid var(--border); }
+
+/* Map labels (HTML markers: no glyph fonts needed offline). */
+.bp-label { font-size: 11px; font-weight: 600; color: #fff; background: rgb(20 22 26 / 0.75); padding: 1px 5px;
+  border-radius: 3px; pointer-events: none; white-space: nowrap; }

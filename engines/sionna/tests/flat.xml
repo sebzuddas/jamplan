@@ -1,0 +1,12 @@
+<scene version="2.1.0">
+  <!-- Below 1 GHz (outside ITU-R P.2040's ground range): ITU-R P.527 medium dry ground -->
+  <bsdf type="radio-material" id="mat-ground">
+    <float name="relative_permittivity" value="15.0"/>
+    <float name="conductivity" value="0.001"/>
+    <float name="thickness" value="0.1"/>
+  </bsdf>
+  <shape type="rectangle" id="ground">
+    <transform name="to_world"><scale x="2000" y="2000"/></transform>
+    <ref id="mat-ground" name="bsdf"/>
+  </shape>
+</scene>

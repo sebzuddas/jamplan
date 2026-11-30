@@ -1,0 +1,10 @@
+[package]
+name = "bp-world"
+description = "World model: RF nodes, antennas, power; validation and generic archetypes. Pure: no I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true

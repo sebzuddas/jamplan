@@ -1,0 +1,5 @@
+# Pinned for reproducibility (A5): record these in every result's provenance.
+sionna-rt==2.0.1
+fastapi==0.115.*
+uvicorn==0.32.*
+numpy<3
