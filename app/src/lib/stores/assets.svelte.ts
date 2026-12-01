@@ -1,4 +1,6 @@
 // RF assets of the open project, and the Sionna RT coverage state.
+import { createBand, deleteBand, listBands } from '../ipc'
+import type { Product, StoredBand } from '../types'
 import { computeCoverage, previewNode, createNode, deleteNode, engineStatus, listArchetypes, listNodes, moveNode, updateNode } from '../ipc'
 import type { Archetype, CoverageResult, CoverageSettings, EngineHealth, NodeSpec, Preview, RfNode } from '../types'
 import { app } from './app.svelte'
@@ -11,10 +13,12 @@ export interface Band {
   label: string
   comms: number
   jam: number
+  /** Set for user-defined bands (stored), absent for bands derived from the radios. */
+  custom?: StoredBand
 }
 
 export interface BandState {
-  product: 'comms' | 'jamming'
+  product: Product
   result: CoverageResult | null
   computing: boolean
   error: string | null
@@ -35,6 +39,8 @@ export const assets = $state({
   progress: '',
   /** Frequency band under analysis (layer id `cov:<lo>-<hi>`). */
   activeBand: null as string | null,
+  /** User-defined bands of the project. */
+  customBands: [] as StoredBand[],
   /** Per band layer: product shown, last result, status. */
   bands: {} as Record<string, BandState>,
   error: null as string | null,
@@ -42,14 +48,17 @@ export const assets = $state({
   preview: null as Preview | null,
   /** Last validation problems from an edit (rejected, nothing saved). */
   editProblems: [] as string[],
+  /** SINR threshold [dB] (power products use settings.threshold_dbm). */
+  sinrThreshold: 10,
   settings: {
-    engine: 'quick', product: 'comms', node: null, radio: null, rx_height_m: 1.5, cell_m: null, threshold_dbm: -90,
+    engine: 'quick', product: 'rss', rx_height_m: 1.5, cell_m: null, threshold_dbm: -90,
     max_depth: 2, samples_per_tx: 2_000_000, diffraction: true, seed: 42,
   } as CoverageSettings,
 })
 
 export async function loadAssets(project: string | null) {
   assets.nodes = project ? await listNodes(project) : []
+  assets.customBands = project ? await listBands(project).catch(() => []) : []
   assets.bands = {}
   assets.activeBand = null
   syncBandLayers()
@@ -151,8 +160,27 @@ export async function updatePreview(lon: number, lat: number) {
 
 const fmtF = (f: number) => (f >= 1000 ? `${+(f / 1000).toFixed(3)} GHz` : `${+f.toFixed(3)} MHz`)
 
-/** Bands from the nodes' radios: channels [f − B/2, f + B/2] that overlap are merged. */
+/** Radios of the nodes (enabled) overlapping [lo, hi]: comms and jam counts. */
+function countIn(nodes: RfNode[], lo: number, hi: number) {
+  let comms = 0
+  let jam = 0
+  for (const n of nodes)
+    for (const r of n.spec.radios)
+      if (r.enabled && r.freq_mhz + r.bandwidth_mhz / 2 > lo && r.freq_mhz - r.bandwidth_mhz / 2 < hi) r.function === 'comms' ? comms++ : jam++
+  return { comms, jam }
+}
+
+/** All analysis bands: those derived from the radios, then the user's custom bands. */
 export function bandsOf(nodes: RfNode[]): Band[] {
+  const custom = assets.customBands.map((c) => ({
+    key: `cov:c:${c.id}`, lo: c.lo_mhz, hi: c.hi_mhz, custom: c,
+    label: `${c.name} (${fmtF(c.lo_mhz)}–${fmtF(c.hi_mhz)})`, ...countIn(nodes, c.lo_mhz, c.hi_mhz),
+  }))
+  return [...autoBands(nodes), ...custom]
+}
+
+/** Default bands from the nodes' radios: channels [f − B/2, f + B/2] that overlap are merged. */
+export function autoBands(nodes: RfNode[]): Band[] {
   const iv = nodes.flatMap((n) => n.spec.radios.map((r) => ({ lo: r.freq_mhz - r.bandwidth_mhz / 2, hi: r.freq_mhz + r.bandwidth_mhz / 2, r })))
   iv.sort((a, b) => a.lo - b.lo)
   const out: { lo: number; hi: number; comms: number; jam: number }[] = []
@@ -180,9 +208,9 @@ export function syncBandLayers() {
   const old = new Map(g.children.map((l) => [l.id, l]))
   const layers: LayerNode[] = bands.map((b) => {
     const prev = old.get(b.key)
-    const st = (assets.bands[b.key] ??= { product: b.comms ? 'comms' : 'jamming', result: null, computing: false, error: null, engine: 'quick' })
-    if (st.product === 'comms' && !b.comms && b.jam) st.product = 'jamming'
-    if (st.product === 'jamming' && !b.jam && b.comms) st.product = 'comms'
+    const st = (assets.bands[b.key] ??= { product: b.comms ? 'rss' : 'jamming', result: null, computing: false, error: null, engine: 'quick' })
+    if ((st.product === 'rss' || st.product === 'sinr') && !b.comms && b.jam) st.product = 'jamming'
+    if (st.product === 'jamming' && !b.jam && b.comms) st.product = 'rss'
     return prev ?? { id: b.key, name: `Coverage · ${b.label}`, visible: b.key === assets.activeBand, opacity: 0.7, status: 'empty' as const }
   })
   for (const l of layers) {
@@ -191,7 +219,7 @@ export function syncBandLayers() {
     l.name = `Coverage · ${b.label}`
     l.status = st.computing ? 'loading' : st.error ? 'failed' : st.result ? 'ready' : 'empty'
     l.note = st.error ?? (st.result
-      ? `${st.product === 'comms' ? 'signal' : 'jamming'}, ${(st.result.stats.above * 100).toFixed(0)} % ≥ ${st.result.threshold_dbm} dBm · ${st.engine === 'sionna' ? 'Sionna RT' : 'live'}`
+      ? `${PRODUCT_SHORT[st.product]}, ${(st.result.stats.above * 100).toFixed(0)} % ≥ ${st.result.threshold_dbm} ${st.result.unit} · ${st.engine === 'sionna' ? 'Sionna RT' : 'live'}`
       : `${b.comms} comms, ${b.jam} jam radios`)
   }
   const nodesLayer = old.get('rf-nodes')
@@ -225,7 +253,8 @@ export async function computeBand(key: string, overrides: NodeAt[] = [], engine:
   syncBandLayers()
   try {
     const s = $state.snapshot(assets.settings)
-    st.result = await computeCoverage(p.id, { ...s, engine, product: st.product, band_mhz: [b.lo, b.hi], overrides, key, node: null, radio: null })
+    const threshold_dbm = st.product === 'sinr' ? assets.sinrThreshold : s.threshold_dbm
+    st.result = await computeCoverage(p.id, { ...s, threshold_dbm, engine, product: st.product, band_mhz: [b.lo, b.hi], overrides, key })
     st.engine = engine
     st.error = null
   } catch (e) {
@@ -249,4 +278,23 @@ export function computeVisibleBands(overrides: NodeAt[] = []) {
 /** Live update while a node is dragged (position not saved yet). */
 export function dragPreview(id: string, lon: number, lat: number) {
   computeVisibleBands([{ node: id, lon, lat }])
+}
+
+export const PRODUCT_SHORT: Record<Product, string> = { rss: 'signal', total: 'total power', sinr: 'SINR', jamming: 'jamming' }
+
+/** Add a user-defined analysis band and analyse it. */
+export async function addCustomBand(name: string, lo: number, hi: number) {
+  const p = app.project
+  if (!p) return
+  const b = await createBand(p.id, name, lo, hi)
+  assets.customBands.push(b)
+  syncBandLayers()
+  selectBand(`cov:c:${b.id}`)
+}
+
+export async function removeCustomBand(id: string) {
+  await deleteBand(id)
+  assets.customBands = assets.customBands.filter((b) => b.id !== id)
+  delete assets.bands[`cov:c:${id}`]
+  syncBandLayers()
 }

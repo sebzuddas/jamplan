@@ -5,6 +5,7 @@
   import LayersPanel from './lib/panels/LayersPanel.svelte'
   import PropertiesPanel from './lib/panels/PropertiesPanel.svelte'
   import AssetsPanel from './lib/panels/AssetsPanel.svelte'
+  import RfAnalysisPanel from './lib/panels/RfAnalysisPanel.svelte'
   import { assets, refreshEngine } from './lib/stores/assets.svelte'
   import { onRfProgress } from './lib/ipc'
   import NewSite from './lib/dialogs/NewSite.svelte'
@@ -60,6 +61,7 @@
   <aside class="right">
     <div class="props"><PropertiesPanel /></div>
     <div class="assets"><AssetsPanel /></div>
+    <div class="rfa"><RfAnalysisPanel /></div>
   </aside>
   <StatusBar />
 </div>
@@ -71,7 +73,7 @@
   .shell {
     height: 100vh;
     display: grid;
-    grid-template-columns: 250px 1fr 340px;
+    grid-template-columns: 250px 1fr 360px;
     grid-template-rows: auto 1fr auto;
     grid-template-areas: 'tb tb tb' 'left map right' 'sb sb sb';
   }
@@ -79,7 +81,8 @@
   .shell > :global(.status) { grid-area: sb; }
   .left { grid-area: left; border-right: 1px solid var(--border); background: var(--panel); overflow: auto; }
   .right { grid-area: right; border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
-  .right .props { flex: 0 1 40%; overflow: auto; min-height: 80px; border-bottom: 2px solid var(--border); }
-  .right .assets { flex: 1 1 60%; min-height: 0; display: flex; flex-direction: column; }
+  .right .props { flex: 0 1 24%; overflow: auto; min-height: 80px; border-bottom: 2px solid var(--border); }
+  .right .assets { flex: 1 1 33%; min-height: 0; display: flex; flex-direction: column; border-bottom: 2px solid var(--border); }
+  .right .rfa { flex: 1 1 43%; min-height: 0; display: flex; flex-direction: column; }
   .canvas { grid-area: map; position: relative; min-width: 0; }
 </style>

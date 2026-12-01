@@ -137,13 +137,24 @@ impl Store {
         })
     }
 
-    /// Replace the project's OSM features in one transaction.
+    /// Replace the project's OSM features in one transaction (edited features are kept).
     pub async fn replace_osm(&self, project: &str, features: &[OsmFeature]) -> anyhow::Result<()> {
+        self.write_osm(project, features, true).await
+    }
+
+    /// Add OSM features (e.g. from strips added when the site grew); existing ones are kept.
+    pub async fn merge_osm(&self, project: &str, features: &[OsmFeature]) -> anyhow::Result<()> {
+        self.write_osm(project, features, false).await
+    }
+
+    async fn write_osm(&self, project: &str, features: &[OsmFeature], replace: bool) -> anyhow::Result<()> {
         let mut tx = self.pool().begin().await?;
         // Serialise concurrent replacements of the same project's data (e.g. two app instances).
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))").bind(project).execute(&mut *tx).await?;
         // Features the user edited are kept; the insert below skips them (same osm_id).
-        sqlx::query("DELETE FROM osm_feature WHERE project_id::text = $1 AND NOT edited").bind(project).execute(&mut *tx).await?;
+        if replace {
+            sqlx::query("DELETE FROM osm_feature WHERE project_id::text = $1 AND NOT edited").bind(project).execute(&mut *tx).await?;
+        }
         for chunk in features.chunks(5_000) {
             let ids: Vec<&str> = chunk.iter().map(|f| f.osm_id.as_str()).collect();
             let kinds: Vec<&str> = chunk.iter().map(|f| f.kind.as_str()).collect();
@@ -198,6 +209,34 @@ impl Store {
         .rows_affected();
         anyhow::ensure!(n == 1, "no OSM feature {id}");
         Ok(())
+    }
+
+    /// Record the area a layer was fetched for.
+    pub async fn set_layer_extent(&self, project: &str, layer: &str, b: BBox) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO layer_extent (project_id, layer, extent) VALUES ($1::uuid, $2, ST_MakeEnvelope($3, $4, $5, $6, 4326))
+             ON CONFLICT (project_id, layer) DO UPDATE SET extent = EXCLUDED.extent, fetched_at = now()",
+        )
+        .bind(project)
+        .bind(layer)
+        .bind(b.west)
+        .bind(b.south)
+        .bind(b.east)
+        .bind(b.north)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Area each layer was last fetched for.
+    pub async fn layer_extents(&self, project: &str) -> anyhow::Result<std::collections::BTreeMap<String, BBox>> {
+        let rows: Vec<(String, f64, f64, f64, f64)> = sqlx::query_as(
+            "SELECT layer, ST_XMin(extent), ST_YMin(extent), ST_XMax(extent), ST_YMax(extent) FROM layer_extent WHERE project_id::text = $1",
+        )
+        .bind(project)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(|(l, west, south, east, north)| (l, BBox { west, south, east, north })).collect())
     }
 
     pub async fn layer_state(&self, project: &str) -> anyhow::Result<serde_json::Value> {

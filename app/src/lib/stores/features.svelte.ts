@@ -1,13 +1,19 @@
 // The open project's user layers (drawn and imported) and their features.
 import type { FeatureCollection } from 'geojson'
 import {
-  createFeature, deleteFeature, deleteUserLayer, importLayer, listFeatures, listUserLayers, updateFeature, updateUserLayer,
+  createFeature, deleteFeature, deleteUserLayer, importLayer, keepoutZones, listFeatures, listUserLayers, setLayerRole,
+  updateFeature, updateUserLayer,
 } from '../ipc'
 import type { FeatureKind, UserFeature, UserLayer } from '../types'
 import { app } from './app.svelte'
 import { setUserLayers, tree } from './layers.svelte'
 
-export const features = $state({ list: [] as UserFeature[], layers: [] as UserLayer[] })
+export const features = $state({
+  list: [] as UserFeature[],
+  layers: [] as UserLayer[],
+  /** Keep-out zones: mission features grown by their buffer. */
+  keepout: { type: 'FeatureCollection', features: [] } as import('geojson').FeatureCollection,
+})
 
 function sync() {
   setUserLayers(features.layers)
@@ -18,9 +24,10 @@ export async function loadFeatures(project: string | null) {
     features.list = []
     features.layers = []
   } else {
-    const [layers, list] = await Promise.all([listUserLayers(project), listFeatures(project)])
+    const [layers, list, keepout] = await Promise.all([listUserLayers(project), listFeatures(project), keepoutZones(project)])
     features.layers = layers
     features.list = list
+    features.keepout = keepout
   }
   sync()
 }
@@ -135,3 +142,17 @@ export function featuresGeoJson(selectedId: string | null): FeatureCollection {
 /** Human-readable length and area. */
 export const fmtLength = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(0)} m`)
 export const fmtArea = (m2: number) => (m2 >= 1e6 ? `${(m2 / 1e6).toFixed(3)} km²` : `${m2.toFixed(0)} m²`)
+
+export type Role = 'plain' | 'aoi' | 'asset'
+
+/**
+ * Give a user layer a mission role: area of interest (needs coverage; statistics per area) or
+ * important asset (to protect). A buffer [m] makes a keep-out zone where RF nodes cannot go.
+ */
+export async function setRole(layerId: string, role: Role, bufferM: number) {
+  const l = features.layers.find((x) => x.id === layerId)
+  if (!l || !app.project) return
+  const kind = role === 'plain' ? (l.source ? 'imported' : 'drawn') : role
+  await setLayerRole(layerId, kind, bufferM)
+  await loadFeatures(app.project.id)
+}

@@ -55,6 +55,17 @@ impl Grid {
         Some(top + (bot - top) * ty)
     }
 
+    /// Value of the cell containing `p` (no interpolation); `None` outside or on no-data.
+    pub fn cell(&self, p: LonLat) -> Option<f32> {
+        let i = ((p.lon - self.west) / self.dlon).floor();
+        let j = ((self.north - p.lat) / self.dlat).floor();
+        if i < 0.0 || j < 0.0 || i as usize >= self.nx || j as usize >= self.ny {
+            return None;
+        }
+        let v = self.at(i as usize, j as usize);
+        (!v.is_nan()).then_some(v)
+    }
+
     /// Approximate cell size in metres (east-west, north-south) at the grid centre.
     pub fn resolution_m(&self) -> (f64, f64) {
         let lat = ((self.north + self.south()) / 2.0).to_radians();

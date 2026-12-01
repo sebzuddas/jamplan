@@ -1,11 +1,9 @@
 <script lang="ts">
   import { app } from '../stores/app.svelte'
-  import { assets, bandsOf, computeBand, computeVisibleBands, refreshEngine, removeNode, saveNode, selectBand } from '../stores/assets.svelte'
-  import { layerById } from '../stores/layers.svelte'
-  import { COVERAGE_RAMP } from '../map/bindings'
+  import { assets, bandsOf, refreshEngine, removeNode, saveNode, selectBand } from '../stores/assets.svelte'
   import type { NodeSpec, Radio, RfNode, Role } from '../types'
 
-  let open = $state({ nodes: true, coverage: true, card: false })
+  let open = $state({ nodes: true })
   /** Working copy of the open node, edited in place and saved explicitly. */
   let draft = $state<{ id: string; name: string; spec: NodeSpec } | null>(null)
 
@@ -68,19 +66,13 @@
     assets.editProblems = []
   }
 
-  /** Analyse the band this radio is in. */
+  /** Analyse the band this radio is in (RF analysis panel). */
   function showRadio(r: Radio) {
     const b = bandsOf(assets.nodes).find((x) => r.freq_mhz >= x.lo && r.freq_mhz <= x.hi)
     if (b) selectBand(b.key)
-    open.coverage = true
   }
 
-  const pct = (x: number) => `${(x * 100).toFixed(1)} %`
   const enabledCount = (n: RfNode) => n.spec.radios.filter((r) => r.enabled).length
-  const legend = `linear-gradient(to right, ${COVERAGE_RAMP.join(', ')})`
-  const active = $derived(bandsOf(assets.nodes).find((b) => b.key === assets.activeBand))
-  const activeState = $derived(active ? assets.bands[active.key] : undefined)
-  const activeLayer = $derived(active ? layerById(active.key) : undefined)
 </script>
 
 <section class="panel assets">
@@ -108,7 +100,7 @@
         <p class="placing">
           Placing <b>{assets.archetypes.find((a) => a.id === assets.placing)?.name ?? ''}</b>: click inside the site, repeat for more,
           <b>Enter</b> or <b>Esc</b> to finish.
-          {#if assets.preview}<br />Footprint here: {pct(assets.preview.above)} of the site ≥ {assets.settings.threshold_dbm} dBm
+          {#if assets.preview}<br />Footprint here: {(assets.preview.above * 100).toFixed(1)} % of the site ≥ {assets.settings.threshold_dbm} dBm
             ({assets.preview.product === 'comms' ? 'comms' : 'jamming'}, Quick model).{/if}
         </p>
       {/if}
@@ -208,87 +200,6 @@
       </ul>
     {/if}
 
-    <!-- Coverage by frequency band -->
-    <button class="sect" onclick={() => (open.coverage = !open.coverage)}>{open.coverage ? '▾' : '▸'} Coverage by band</button>
-    {#if open.coverage}
-      {@const s = assets.settings}
-      {@const bands = bandsOf(assets.nodes)}
-      {#if !bands.length}
-        <p class="hint">Add a node: each frequency band its radios use becomes a coverage layer.</p>
-      {:else}
-        <ul class="bands">
-          {#each bands as b (b.key)}
-            {@const st = assets.bands[b.key]}
-            <li class:active={assets.activeBand === b.key}>
-              <button class="band" onclick={() => selectBand(b.key)} title="Analyse this band">
-                <input type="radio" checked={assets.activeBand === b.key} tabindex="-1" />
-                <span>{b.label}</span>
-                <small>{b.comms} comms · {b.jam} jam{st?.computing ? ' · …' : ''}</small>
-              </button>
-            </li>
-          {/each}
-        </ul>
-        {#if active && activeState}
-          <div class="grid">
-            <label>Show
-              <select bind:value={activeState.product} onchange={() => computeBand(active.key)}>
-                <option value="comms" disabled={!active.comms}>Signal (best comms radio)</option>
-                <option value="jamming" disabled={!active.jam}>Jamming (total)</option>
-              </select>
-            </label>
-            <label>Layer opacity
-              {#if activeLayer}<input type="range" min="0" max="1" step="0.05" bind:value={activeLayer.opacity} />{/if}
-            </label>
-            <label>Threshold (dBm) <input type="number" step="1" bind:value={s.threshold_dbm} onchange={() => computeVisibleBands()} /></label>
-            <label>Receiver height (m) <input type="number" step="0.5" bind:value={s.rx_height_m} onchange={() => computeVisibleBands()} /></label>
-            <label>Cell size (m) <input type="number" step="5" placeholder="auto" value={s.cell_m ?? ''}
-              onchange={(e) => { const v = (e.target as HTMLInputElement).value; s.cell_m = v === '' ? null : Number(v); computeVisibleBands() }} /></label>
-          </div>
-          {#if activeState.error}<p class="err">{activeState.error}</p>{/if}
-          {#if activeState.result}
-            {@const r = activeState.result}
-            <div class="legend">
-              <div class="ramp" style:background={legend}></div>
-              <div class="labels"><span>{r.threshold_dbm - 30} dBm</span><span>{r.threshold_dbm} dBm</span><span>{r.threshold_dbm + 30} dBm</span></div>
-            </div>
-            <table>
-              <tbody>
-                <tr><th>Above threshold</th><td>{pct(r.stats.above)} of site</td></tr>
-                <tr><th>at −10 / +10 dB</th><td>{pct(r.stats.above_minus10)} / {pct(r.stats.above_plus10)}</td></tr>
-                {#if r.stats.no_path > 0}<tr><th>No path found</th><td>{pct(r.stats.no_path)}</td></tr>{/if}
-                <tr><th>Range</th><td>{r.stats.min_dbm.toFixed(0)} to {r.stats.max_dbm.toFixed(0)} dBm</td></tr>
-                <tr><th>Engine</th><td>{activeState.engine === 'sionna' ? 'Sionna RT (refined)' : 'Quick (live)'} · {r.transmitters} radios · {r.timing_s.toFixed(2)} s</td></tr>
-                <tr><th>Grid</th><td>{r.nx} × {r.ny} cells of {r.cell_m[0].toFixed(0)} m</td></tr>
-              </tbody>
-            </table>
-            {#each r.warnings as w (w)}<p class="warnline">{w}</p>{/each}
-          {/if}
-          <p class="hint">The layer updates live as you place, drag or edit nodes (Quick model). Refine for buildings and reflections:</p>
-          <div class="grid">
-            <label>Max path depth <input type="number" min="0" max="10" bind:value={s.max_depth} /></label>
-            <label>Rays per radio (M) <input type="number" step="0.5" value={s.samples_per_tx / 1e6}
-              onchange={(e) => (s.samples_per_tx = Math.round(Number((e.target as HTMLInputElement).value) * 1e6))} /></label>
-          </div>
-          <div class="actions">
-            <button disabled={!assets.engine || activeState.computing} onclick={() => computeBand(active.key, [], 'sionna')}
-              title={assets.engine ? 'Ray trace this band with Sionna RT (seconds to minutes on CPU)' : 'Start the engine: just engines-up'}>
-              {activeState.computing ? 'Computing…' : 'Refine with Sionna RT'}
-            </button>
-            {#if activeState.computing && assets.progress}<span class="hint">{assets.progress}</span>{/if}
-          </div>
-        {/if}
-      {/if}
-    {/if}
-
-    <!-- Model card -->
-    {#if activeState?.result}
-      <button class="sect" onclick={() => (open.card = !open.card)}>{open.card ? '▾' : '▸'} Model card</button>
-      {#if open.card}
-        <table class="card"><tbody>
-          {#each activeState.result.model_card as [k, v] (k)}<tr><th>{k}</th><td>{v}</td></tr>{/each}
-        </tbody></table>
-      {/if}
-    {/if}
   </div>
 </section>
 
@@ -331,17 +242,4 @@
   .link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0 4px; font-size: 12px; }
   .hint { color: var(--muted); font-size: 11px; margin: 2px 0; }
   .placing { font-size: 12px; background: #1d2b3a; border: 1px solid #2c4a6b; border-radius: 4px; padding: 5px 7px; margin: 0 0 6px; }
-  .err { color: #ff6b6b; font-size: 12px; white-space: pre-wrap; }
-  .warnline { color: #f0b429; font-size: 11px; margin: 2px 0; }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th, td { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  th { color: var(--muted); font-weight: normal; width: 42%; }
-  .bands { margin-bottom: 6px; }
-  .bands li { border: 1px solid var(--border); border-radius: 4px; margin-bottom: 3px; }
-  .bands li.active { border-color: var(--accent); background: #1d2b3a; }
-  .band { display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: 0; color: inherit; padding: 4px 6px; cursor: pointer; text-align: left; }
-  .band small { margin-left: auto; color: var(--muted); }
-  .legend { margin: 4px 0; font-size: 11px; color: var(--muted); }
-  .ramp { height: 8px; border-radius: 2px; border: 1px solid var(--border); }
-  .labels { display: flex; justify-content: space-between; }
 </style>

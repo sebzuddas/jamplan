@@ -19,12 +19,13 @@ export type FeatureKind = 'point' | 'line' | 'area'
 export interface UserLayer {
   id: string
   name: string
-  kind: 'drawn' | 'imported'
+  kind: 'drawn' | 'imported' | 'aoi' | 'asset'
   source: string | null
   visible: boolean
   opacity: number
   sort: number
   feature_count: number
+  buffer_m: number
 }
 export interface ImportReport { layer: UserLayer; imported: number; skipped: string[]; repaired: number }
 
@@ -43,7 +44,7 @@ export interface UserFeature {
 export interface DemSummary { source: string; tiles: number; resolution_m: [number, number] | null; bounds: BBox | null }
 export interface OsmCounts { roads: number; buildings: number; power: number; vegetation: number; buildings_height_estimated: number }
 export interface ImageryScene { provider: string; item_id: string; acquired_at: string; cloud_cover: number | null; tile_template: string }
-export interface LayerSummary { dem: DemSummary | null; dem_range: [number, number] | null; osm: OsmCounts; imagery: ImageryScene | null }
+export interface LayerSummary { extents: Record<string, BBox>; dem: DemSummary | null; dem_range: [number, number] | null; osm: OsmCounts; imagery: ImageryScene | null }
 
 export type FetchedLayer = 'dem' | 'osm' | 'imagery'
 export interface LayerProgress {
@@ -98,9 +99,7 @@ export interface EngineHealth { engine: string; contract: number; sionna_rt: str
 export interface CoverageSettings {
   /** quick: native first-order model (fast, Planning); sionna: ray tracing (Engineering). */
   engine: 'quick' | 'sionna'
-  product: 'comms' | 'jamming' | 'radio'
-  node: string | null
-  radio: number | null
+  product: Product
   rx_height_m: number
   cell_m: number | null
   threshold_dbm: number
@@ -121,6 +120,9 @@ export interface CoverageResult {
   ny: number
   cell_m: [number, number]
   threshold_dbm: number
+  unit: 'dBm' | 'dB'
+  noise_dbm: number
+  aoi: AoiStats[]
   stats: { cells: number; above: number; above_minus10: number; above_plus10: number; no_path: number; min_dbm: number; max_dbm: number }
   transmitters: number
   model_card: [string, string][]
@@ -129,3 +131,8 @@ export interface CoverageResult {
   image_png_b64: string
 }
 export interface Preview { product: 'comms' | 'jamming'; bounds: BBox; above: number; image_png_b64: string }
+
+/** rss: strongest comms radio; total: all emitters (linear sum); sinr: best comms / (others + noise); jamming: jammers summed. */
+export type Product = 'rss' | 'total' | 'sinr' | 'jamming'
+export interface AoiStats { layer_id: string; name: string; cells: number; above: number; above_minus10: number; above_plus10: number; min: number }
+export interface StoredBand { id: string; name: string; lo_mhz: number; hi_mhz: number }

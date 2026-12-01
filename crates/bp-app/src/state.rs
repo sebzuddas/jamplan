@@ -14,6 +14,8 @@ pub struct AppState {
     /// Held while a DEM is being loaded, so a burst of tile requests loads it once, not N times
     /// (N concurrent loads exhausted the database pool and made other tiles time out).
     dem_loading: Mutex<()>,
+    /// Building tops rasterised for the Quick model, keyed by project and building set.
+    pub buildings: Mutex<Option<(String, Arc<bp_terrain::Grid>)>>,
     /// The last coverage raster per band layer (for the value under the cursor).
     pub rf: Mutex<std::collections::HashMap<String, crate::rf::CoverageResult>>,
     /// OSM tile usage policy: at most 2 concurrent downloads.
@@ -30,6 +32,7 @@ impl AppState {
             dem: RwLock::new(None),
             dem_loading: Mutex::new(()),
             rf: Mutex::new(Default::default()),
+            buildings: Mutex::new(None),
             basemap_slots: Semaphore::new(2),
             fetch_slots: Semaphore::new(6),
         }

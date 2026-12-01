@@ -52,12 +52,16 @@ pub async fn list_nodes(state: tauri::State<'_, AppState>, project: String) -> R
     Ok(state.store().await?.list_nodes(&project).await.map_err(err)?.into_iter().map(view).collect())
 }
 
+/// Nodes go inside the site and outside every keep-out zone (mission layers' buffers).
 async fn check_inside(state: &AppState, project: &str, at: LonLat) -> Result<(), String> {
-    if state.store().await?.inside_site(project, at).await.map_err(err)? {
-        Ok(())
-    } else {
-        Err("RF nodes must be placed inside the site extent".into())
+    let store = state.store().await?;
+    if !store.inside_site(project, at).await.map_err(err)? {
+        return Err("RF nodes must be placed inside the site extent".into());
     }
+    if let Some((name, buffer)) = store.keepout_violation(project, at).await.map_err(err)? {
+        return Err(format!("inside the {buffer:.0} m keep-out zone of “{name}”"));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -105,6 +109,41 @@ pub async fn delete_node(state: tauri::State<'_, AppState>, id: String) -> Resul
     state.store().await?.delete_node(&id).await.map_err(err)
 }
 
+// ------------------------------------------------------------------ bands and mission layers
+
+#[tauri::command]
+pub async fn list_bands(state: tauri::State<'_, AppState>, project: String) -> Result<Vec<bp_store::Band>, String> {
+    state.store().await?.list_bands(&project).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn create_band(state: tauri::State<'_, AppState>, project: String, name: String, lo_mhz: f64, hi_mhz: f64) -> Result<bp_store::Band, String> {
+    let name = if name.trim().is_empty() { format!("{lo_mhz}–{hi_mhz} MHz") } else { name.trim().to_owned() };
+    state.store().await?.create_band(&project, &name, lo_mhz, hi_mhz).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn delete_band(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    state.store().await?.delete_band(&id).await.map_err(err)
+}
+
+/// Make a user layer an area of interest (`aoi`), an important asset (`asset`) or plain
+/// (`drawn`/`imported`), with a keep-out buffer [m].
+#[tauri::command]
+pub async fn set_layer_role(state: tauri::State<'_, AppState>, id: String, kind: String, buffer_m: f64) -> Result<(), String> {
+    state.store().await?.set_layer_role(&id, &kind, buffer_m).await.map_err(err)
+}
+
+/// Keep-out zones (mission features grown by their buffer) as a GeoJSON FeatureCollection.
+#[tauri::command]
+pub async fn keepout_zones(state: tauri::State<'_, AppState>, project: String) -> Result<serde_json::Value, String> {
+    let zones = state.store().await?.keepout_zones(&project).await.map_err(err)?;
+    Ok(serde_json::json!({
+        "type": "FeatureCollection",
+        "features": zones.into_iter().map(|(layer, g)| serde_json::json!({ "type": "Feature", "geometry": g, "properties": { "layer_id": layer } })).collect::<Vec<_>>(),
+    }))
+}
+
 // ------------------------------------------------------------------ engine
 
 #[tauri::command]
@@ -119,11 +158,9 @@ pub struct CoverageSettings {
     /// `quick` (native first-order model, Planning fidelity) or `sionna` (ray tracing, Engineering).
     #[serde(default = "quick")]
     pub engine: String,
-    /// `comms` (best server over comms radios), `jamming` (summed jammer power) or `radio`.
+    /// `rss` (strongest comms radio), `total` (all emitters, powers summed), `sinr` (best comms
+    /// over interference + noise; own jammers count: fratricide) or `jamming` (jammers summed).
     pub product: String,
-    /// For `radio`: node id and radio index.
-    pub node: Option<String>,
-    pub radio: Option<usize>,
     pub rx_height_m: f64,
     /// Coverage cell size; automatic when absent.
     pub cell_m: Option<f64>,
@@ -163,6 +200,19 @@ pub struct Stats {
     pub max_dbm: f32,
 }
 
+/// Coverage statistics inside one area of interest.
+#[derive(Debug, Clone, Serialize)]
+pub struct AoiStats {
+    pub layer_id: String,
+    pub name: String,
+    pub cells: usize,
+    pub above: f64,
+    pub above_minus10: f64,
+    pub above_plus10: f64,
+    /// Worst (lowest) value inside the area.
+    pub min: f32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CoverageResult {
     pub project: String,
@@ -176,7 +226,13 @@ pub struct CoverageResult {
     #[serde(skip)]
     pub values: Vec<f32>,
     pub threshold_dbm: f64,
+    /// `dBm` for power products, `dB` for SINR.
+    pub unit: String,
     pub stats: Stats,
+    /// Statistics per area of interest.
+    pub aoi: Vec<AoiStats>,
+    /// Thermal noise in the band [dBm] (SINR).
+    pub noise_dbm: f64,
     pub transmitters: usize,
     pub model_card: Vec<(String, String)>,
     pub warnings: Vec<String>,
@@ -204,6 +260,8 @@ struct TxRadio {
     radio: Radio,
     at: LonLat,
     height_agl_m: f64,
+    /// Fraction of the radio's power inside the analysed band [dB] (RF-003): 0 if fully inside.
+    in_band_db: f64,
 }
 
 /// Sionna pattern name and the gain already contained in that pattern [dBi].
@@ -220,49 +278,58 @@ fn pattern_of(r: &Radio) -> (&'static str, f64) {
 pub async fn compute_coverage(app: AppHandle, state: tauri::State<'_, AppState>, project: String, settings: CoverageSettings) -> Result<CoverageResult, String> {
     let store = state.store().await?;
     let dem = state.dem(&project).await?.ok_or("the terrain (DEM) is not loaded yet")?;
-    let result = coverage(store, &dem, &project, &settings, |stage, msg| emit(&app, stage, msg)).await?;
+    let result = coverage(store, &dem, &state.buildings, &project, &settings, |stage, msg| emit(&app, stage, msg)).await?;
     state.rf.lock().await.insert(settings.key.clone().unwrap_or_default(), result.clone());
     Ok(result)
 }
 
-/// Enabled radios of the stored nodes that the product asks for.
+/// Receiver noise figure assumed for SINR [dB].
+const NOISE_FIGURE_DB: f64 = 6.0;
+
+/// Enabled radios of the stored nodes whose channels overlap the band (all radios without one).
+/// Each carries the share of its power that falls inside the band (RF-003).
 fn select_radios(nodes: &[RfNode], s: &CoverageSettings) -> Result<(Vec<TxRadio>, Vec<String>), String> {
+    if !matches!(s.product.as_str(), "rss" | "total" | "sinr" | "jamming") {
+        return Err(format!("unknown product {}", s.product));
+    }
     let mut txs = Vec::new();
     let mut warnings = Vec::new();
     for n in nodes {
         let spec: Node = serde_json::from_value(n.spec.clone()).map_err(|e| format!("{}: {e}", n.name))?;
         let at = s.overrides.iter().find(|o| o.node == n.id).map_or(n.position, |o| LonLat { lon: o.lon, lat: o.lat });
-        for (i, r) in spec.radios.iter().enumerate() {
-            if let Some((lo, hi)) = s.band_mhz
-                && bp_world::overlap_mhz((lo + hi) / 2.0, hi - lo, r.freq_mhz, r.bandwidth_mhz) <= 0.0
-            {
-                continue;
-            }
-            let wanted = match s.product.as_str() {
-                "comms" => r.function == Function::Comms,
-                "jamming" => r.function == Function::Jam,
-                "radio" => s.node.as_deref() == Some(n.id.as_str()) && s.radio == Some(i),
-                other => return Err(format!("unknown product {other}")),
-            };
-            if wanted && r.enabled {
-                if s.engine == "sionna"
-                    && let Pattern::Sector { beamwidth_deg } = r.pattern
-                    && (beamwidth_deg - 65.0).abs() > 5.0
-                {
-                    warnings.push(format!("{} / {}: sector modelled with Sionna's 65° TR 38.901 element, not {beamwidth_deg}°", n.name, r.name));
+        for r in spec.radios.iter().filter(|r| r.enabled) {
+            let in_band_db = match s.band_mhz {
+                Some((lo, hi)) => {
+                    let ov = bp_world::overlap_mhz((lo + hi) / 2.0, hi - lo, r.freq_mhz, r.bandwidth_mhz);
+                    if ov <= 0.0 {
+                        continue;
+                    }
+                    10.0 * (ov / r.bandwidth_mhz).min(1.0).log10()
                 }
-                txs.push(TxRadio { radio: r.clone(), at, height_agl_m: spec.height_agl_m });
+                None => 0.0,
+            };
+            if s.engine == "sionna"
+                && let Pattern::Sector { beamwidth_deg } = r.pattern
+                && (beamwidth_deg - 65.0).abs() > 5.0
+            {
+                warnings.push(format!("{} / {}: sector modelled with Sionna's 65° TR 38.901 element, not {beamwidth_deg}°", n.name, r.name));
             }
+            txs.push(TxRadio { radio: r.clone(), at, height_agl_m: spec.height_agl_m, in_band_db });
         }
     }
-    if txs.is_empty() {
-        return Err(match s.product.as_str() {
-            "comms" => "no enabled comms radios in this band".into(),
-            "jamming" => "no enabled jamming radios in this band".into(),
-            _ => "that radio is not enabled".into(),
-        });
+    let comms = txs.iter().filter(|t| t.radio.function == Function::Comms).count();
+    let jam = txs.len() - comms;
+    match s.product.as_str() {
+        _ if txs.is_empty() => Err("no enabled radios in this band".into()),
+        "sinr" | "rss" if comms == 0 => Err("no comms radios in this band (try Jamming or Total power)".into()),
+        "jamming" if jam == 0 => Err("no jamming radios in this band".into()),
+        _ => Ok((txs, warnings)),
     }
-    Ok((txs, warnings))
+}
+
+/// Thermal noise in a bandwidth [dBm]: −174 dBm/Hz + 10 log B + NF.
+fn noise_dbm(bandwidth_mhz: f64) -> f64 {
+    -174.0 + 10.0 * (bandwidth_mhz * 1e6).log10() + NOISE_FIGURE_DB
 }
 
 fn emitter(t: &TxRadio) -> bp_rf::Emitter {
@@ -270,7 +337,7 @@ fn emitter(t: &TxRadio) -> bp_rf::Emitter {
         at: t.at,
         height_agl_m: t.height_agl_m,
         freq_mhz: t.radio.freq_mhz,
-        eirp_dbm: t.radio.power_dbm() + t.radio.gain_dbi,
+        eirp_dbm: t.radio.power_dbm() + t.radio.gain_dbi + t.in_band_db,
         beam: match t.radio.pattern {
             Pattern::Omni => bp_rf::Beam::Omni,
             Pattern::Sector { beamwidth_deg } => bp_rf::Beam::Sector { beamwidth_deg, azimuth_deg: t.radio.azimuth_deg },
@@ -278,39 +345,157 @@ fn emitter(t: &TxRadio) -> bp_rf::Emitter {
     }
 }
 
-/// Combine per-transmitter rasters: best server, or summed power for jamming.
-fn combine(rss: &[f32], n_tx: usize, cells: usize, jam: bool) -> Vec<f32> {
+/// Combine per-transmitter received power [dBm] per cell into the product. Signals from
+/// different transmitters are independent, so powers add linearly (mW), never in dB:
+/// two equal signals give +3 dB. SINR divides the strongest comms signal by everything else in
+/// the band (other comms radios interfere; own jammers count: fratricide) plus thermal noise.
+fn combine(rss: &[f32], txs: &[TxRadio], cells: usize, product: &str, noise_dbm: f64) -> Vec<f32> {
+    let mw = |d: f32| 10f64.powf(f64::from(d) / 10.0);
+    let db = |m: f64| if m > 0.0 { (10.0 * m.log10()) as f32 } else { f32::NAN };
+    let noise = 10f64.powf(noise_dbm / 10.0);
     (0..cells)
         .map(|c| {
-            let it = (0..n_tx).map(|k| rss[k * cells + c]).filter(|x| x.is_finite());
-            if jam {
-                let mw: f32 = it.map(|d| 10f32.powf(d / 10.0)).sum();
-                if mw > 0.0 { 10.0 * mw.log10() } else { f32::NAN }
-            } else {
-                it.fold(f32::NAN, f32::max)
+            let at = |k: usize| rss[k * cells + c];
+            let is_comms = |k: usize| txs[k].radio.function == Function::Comms;
+            let all = (0..txs.len()).filter(|&k| at(k).is_finite());
+            match product {
+                "total" => db(all.map(|k| mw(at(k))).sum()),
+                "jamming" => db(all.filter(|&k| !is_comms(k)).map(|k| mw(at(k))).sum()),
+                "rss" => all.filter(|&k| is_comms(k)).map(at).fold(f32::NAN, f32::max),
+                _ => {
+                    // SINR: best comms server against the sum of every other emitter + noise.
+                    let Some(best) = all.clone().filter(|&k| is_comms(k)).max_by(|&a, &b| at(a).total_cmp(&at(b))) else { return f32::NAN };
+                    let interference: f64 = all.filter(|&k| k != best).map(|k| mw(at(k))).sum();
+                    at(best) - (10.0 * (interference + noise).log10()) as f32
+                }
             }
         })
         .collect()
 }
 
+fn band_text(band: Option<(f64, f64)>, noise: f64) -> String {
+    match band {
+        Some((lo, hi)) => format!("{lo}–{hi} MHz; radios partly in band count with their in-band share of power; noise {noise:.1} dBm (NF {NOISE_FIGURE_DB} dB)"),
+        None => format!("all radios; noise {noise:.1} dBm (NF {NOISE_FIGURE_DB} dB)"),
+    }
+}
+
 fn product_text(p: &str) -> String {
     match p {
-        "comms" => "best-server received power over comms radios",
-        "jamming" => "total received jamming power",
-        _ => "received power of one radio",
+        "rss" => "received power of the strongest comms radio (best server)",
+        "total" => "total received power of every emitter in the band, summed in linear power (independent signals: +3 dB for two equal)",
+        "sinr" => "SINR: strongest comms radio over (all other in-band emitters, incl. own jammers, + thermal noise)",
+        _ => "total received jamming power, summed in linear power",
     }
     .into()
 }
 
 /// Quick model over a raster, in parallel. Pure CPU; call from a blocking task.
-fn quick_rasters(dem: &bp_terrain::Dem, raster: &bp_rf::Raster, rx_h: f64, txs: &[TxRadio]) -> Vec<f32> {
-    txs.iter().flat_map(|t| bp_rf::received(dem, raster, rx_h, &emitter(t))).collect()
+fn quick_rasters(surf: bp_rf::Surface, raster: &bp_rf::Raster, rx_h: f64, txs: &[TxRadio]) -> Vec<f32> {
+    txs.iter().flat_map(|t| bp_rf::received(surf, raster, rx_h, &emitter(t))).collect()
+}
+
+/// Building footprints as rings of lon/lat with heights.
+fn footprint_rings(footprints: &[(serde_json::Value, f64)]) -> Vec<(Vec<Vec<LonLat>>, f64)> {
+    footprints
+        .iter()
+        .filter_map(|(g, h)| {
+            let rings = g["coordinates"]
+                .as_array()?
+                .iter()
+                .filter_map(|r| r.as_array())
+                .map(|r| r.iter().filter_map(|c| Some(LonLat { lon: c[0].as_f64()?, lat: c[1].as_f64()? })).collect())
+                .collect();
+            Some((rings, *h))
+        })
+        .collect()
+}
+
+/// Building tops rasterised over the site (cached until the buildings change).
+async fn building_raster(
+    store: &bp_store::Store,
+    cache: &tokio::sync::Mutex<Option<(String, std::sync::Arc<bp_terrain::Grid>)>>,
+    dem: &std::sync::Arc<bp_terrain::Dem>,
+    project: &str,
+    bbox: BBox,
+) -> Result<(std::sync::Arc<bp_terrain::Grid>, usize), String> {
+    let fp = store.building_footprints(project, bbox).await.map_err(err)?;
+    let key = format!("{project}:{}:{:.1}", fp.len(), fp.iter().map(|f| f.1).sum::<f64>());
+    if let Some((k, g)) = cache.lock().await.as_ref()
+        && *k == key
+    {
+        return Ok((g.clone(), fp.len()));
+    }
+    let n = fp.len();
+    let (w, h) = bp_geo::extent::bbox_size_km(bbox);
+    let cell = (w.max(h) * 1000.0 / 2500.0).max(5.0);
+    let dem = dem.clone();
+    let grid = tauri::async_runtime::spawn_blocking(move || bp_rf::rasterize_buildings(&dem, bbox, cell, &footprint_rings(&fp)))
+        .await
+        .map_err(err)?;
+    let grid = std::sync::Arc::new(grid);
+    *cache.lock().await = Some((key, grid.clone()));
+    Ok((grid, n))
+}
+
+/// Statistics of a raster (cell centres on a regular lon/lat grid over `bbox`) inside each area of interest.
+fn aoi_stats(values: &[f32], bbox: BBox, nx: usize, ny: usize, aois: &[bp_store::MissionFeature], threshold: f64) -> Vec<AoiStats> {
+    aois.iter()
+        .filter(|f| f.kind == "aoi")
+        .filter_map(|f| {
+            let polys: Vec<Vec<Vec<LonLat>>> = match f.geometry["type"].as_str()? {
+                "Polygon" => vec![footprint_rings(&[(f.geometry.clone(), 0.0)]).pop()?.0],
+                "MultiPolygon" => f.geometry["coordinates"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|p| footprint_rings(&[(serde_json::json!({ "coordinates": p }), 0.0)]).pop().map(|x| x.0))
+                    .collect(),
+                _ => return None, // points and lines have no area
+            };
+            let mut inside = Vec::new();
+            for j in 0..ny {
+                for i in 0..nx {
+                    let c = LonLat {
+                        lon: bbox.west + (bbox.east - bbox.west) * (i as f64 + 0.5) / nx as f64,
+                        lat: bbox.north - (bbox.north - bbox.south) * (j as f64 + 0.5) / ny as f64,
+                    };
+                    if polys.iter().any(|rings| rings.iter().filter(|r| ring_contains(r, c)).count() % 2 == 1) {
+                        inside.push(values[j * nx + i]);
+                    }
+                }
+            }
+            let n = inside.len().max(1) as f64;
+            let frac = |t: f64| inside.iter().filter(|v| v.is_finite() && f64::from(**v) >= t).count() as f64 / n;
+            Some(AoiStats {
+                layer_id: f.layer_id.clone(),
+                name: f.name.clone(),
+                cells: inside.len(),
+                above: frac(threshold),
+                above_minus10: frac(threshold - 10.0),
+                above_plus10: frac(threshold + 10.0),
+                min: inside.iter().copied().fold(f32::INFINITY, |a, b| if b.is_finite() { a.min(b) } else { a }),
+            })
+        })
+        .collect()
+}
+
+fn ring_contains(ring: &[LonLat], p: LonLat) -> bool {
+    let mut c = false;
+    let n = ring.len();
+    for k in 0..n {
+        let (a, b) = (ring[k], ring[(k + n - 1) % n]);
+        if (a.lat > p.lat) != (b.lat > p.lat) && p.lon < (b.lon - a.lon) * (p.lat - a.lat) / (b.lat - a.lat) + a.lon {
+            c = !c;
+        }
+    }
+    c
 }
 
 /// The coverage pipeline, independent of Tauri (headless use and tests).
 pub async fn coverage(
     store: &bp_store::Store,
     dem: &std::sync::Arc<bp_terrain::Dem>,
+    buildings: &tokio::sync::Mutex<Option<(String, std::sync::Arc<bp_terrain::Grid>)>>,
     project: &str,
     s: &CoverageSettings,
     progress: impl Fn(&str, String),
@@ -325,28 +510,41 @@ pub async fn coverage(
     let (txs, mut warnings) = select_radios(&nodes, s)?;
     let (sw, sh) = bp_geo::extent::bbox_size_km(p.bbox);
     let rx_h = s.rx_height_m;
+    let band_bw = s.band_mhz.map_or_else(|| txs.iter().map(|t| t.radio.bandwidth_mhz).fold(0.0, f64::max), |(lo, hi)| hi - lo);
+    let noise = noise_dbm(band_bw);
+    let mission = store.mission_features(&project).await.map_err(err)?;
 
     if s.engine == "quick" {
-        progress("solve", format!("quick model, {} radios", txs.len()));
-        let cell = s.cell_m.unwrap_or_else(|| (sw.max(sh) * 1000.0 / 250.0).max(20.0));
-        let raster = bp_rf::Raster::over(p.bbox, cell, 400);
+        let (bgrid, n_buildings) = building_raster(store, buildings, dem, &project, p.bbox).await?;
+        progress("solve", format!("quick model, {} radios, {n_buildings} buildings", txs.len()));
+        // While a node is dragged, a coarser raster keeps the update interactive.
+        let auto = (sw.max(sh) * 1000.0 / 250.0).max(20.0) * if s.overrides.is_empty() { 1.0 } else { 1.6 };
+        let raster = bp_rf::Raster::over(p.bbox, s.cell_m.unwrap_or(auto), 400);
         let cells = raster.nx * raster.ny;
-        let (dem2, txs2) = (dem.clone(), txs.clone());
-        let rss = tauri::async_runtime::spawn_blocking(move || quick_rasters(&dem2, &raster, rx_h, &txs2)).await.map_err(err)?;
-        let values = combine(&rss, txs.len(), cells, s.product == "jamming");
+        let (dem2, txs2, b2) = (dem.clone(), txs.clone(), bgrid.clone());
+        let rss = tauri::async_runtime::spawn_blocking(move || {
+            quick_rasters(bp_rf::Surface { dem: &dem2, buildings: Some(&b2) }, &raster, rx_h, &txs2)
+        })
+        .await
+        .map_err(err)?;
+        let values = combine(&rss, &txs, cells, &s.product, noise);
         let (cx, cy) = raster.cell_size_m();
+        let (bx, _) = bgrid.resolution_m();
         let model_card = vec![
             ("Engine".into(), "Quick (native, bp-rf): Planning fidelity".into()),
-            ("Method".into(), "free-space loss + single knife-edge diffraction at the dominant terrain obstacle (ITU-R P.526), Earth curvature k = 4/3".into()),
+            ("Method".into(), "free-space loss + single knife-edge diffraction at the dominant obstacle of the terrain-and-buildings profile (ITU-R P.526), Earth curvature k = 4/3".into()),
             ("Product".into(), product_text(&s.product)),
-            ("Terrain".into(), "Copernicus GLO-30 DSM profile, up to 64 samples per path".into()),
-            ("Buildings".into(), "not modelled separately (only as smoothed in the DSM); use Sionna RT for buildings".into()),
-            ("Receiver".into(), format!("{rx_h} m above terrain, 0 dBi isotropic, cells {cx:.0} m × {cy:.0} m")),
+            ("Combining".into(), "independent transmitters: powers add linearly in mW (two equal signals +3 dB); no coherent (phase) addition".into()),
+            ("Band".into(), band_text(s.band_mhz, noise)),
+            ("Terrain".into(), "Copernicus GLO-30 DSM profile".into()),
+            ("Buildings".into(), format!("{n_buildings} OSM footprints rasterised at {bx:.0} m as obstacles: lowest ground under the footprint + height (no double counting with the DSM)")),
+            ("Receiver".into(), format!("{rx_h} m above the surface, 0 dBi isotropic, cells {cx:.0} m × {cy:.0} m")),
             ("Antennas".into(), "omni; sector main lobe 12(Δ/θ3dB)² dB, 20 dB front-to-back".into()),
-            ("Not modelled".into(), "reflections, multipath, buildings as obstacles, foliage, weather, interference and SINR".into()),
+            ("Not modelled".into(), "reflections, multipath, wall penetration (only diffraction over roofs), foliage, weather".into()),
             ("Fidelity".into(), "Planning (fast screening); indicative, not calibrated".into()),
         ];
-        return Ok(finish(project, &p, s, (raster.nx, raster.ny, cx, cy), values, txs.len(), model_card, warnings, t0, &progress));
+        let aoi = aoi_stats(&values, p.bbox, raster.nx, raster.ny, &mission, s.threshold_dbm);
+        return Ok(finish(project, &p, s, (raster.nx, raster.ny, cx, cy), values, aoi, noise, txs.len(), model_card, warnings, t0, &progress));
     }
 
     let engine = Sionna::from_env().map_err(err)?;
@@ -407,7 +605,7 @@ pub async fn coverage(
                         name: format!("tx{k}"),
                         position: [x, y, z],
                         yaw_deg: 90.0 - t.radio.azimuth_deg, // clockwise-from-north -> CCW-from-east
-                        power_dbm: t.radio.power_dbm() + (t.radio.gain_dbi - pat_gain),
+                        power_dbm: t.radio.power_dbm() + (t.radio.gain_dbi - pat_gain) + t.in_band_db,
                     }
                 })
                 .collect(),
@@ -433,7 +631,7 @@ pub async fn coverage(
     }
 
     progress("combine", "combining radios".into());
-    let values = combine(&rss, txs.len(), cells, s.product == "jamming");
+    let values = combine(&rss, &txs, cells, &s.product, noise);
 
     let below = txs.iter().any(|t| t.radio.freq_mhz < 1000.0);
     ignored.sort();
@@ -447,8 +645,9 @@ pub async fn coverage(
         ("Backend".into(), format!("{} ({})", health.backend.to_uppercase(), health.variant)),
         ("Method".into(), format!("ray-traced radio map, max depth {}, {} rays per transmitter, diffraction {}, seed {}",
             s.max_depth, s.samples_per_tx, if s.diffraction { "on" } else { "off" }, s.seed)),
-        ("Combining".into(), "path powers summed incoherently (mean coverage, no multipath fading)".into()),
+        ("Combining".into(), "paths of one transmitter summed incoherently (mean coverage, no fading); transmitters add linearly in mW".into()),
         ("Product".into(), product_text(&s.product)),
+        ("Band".into(), band_text(s.band_mhz, noise)),
         ("Terrain".into(), "Copernicus GLO-30 DSM, 30 m mesh (includes smoothed buildings and trees)".into()),
         ("Buildings".into(), format!("{n_buildings} OSM footprints extruded to tagged, edited or estimated heights")),
         ("Materials".into(), if below {
@@ -458,10 +657,11 @@ pub async fn coverage(
         ("Antennas".into(), "omni: isotropic + gain; sector: TR 38.901 element (65°, ~8 dBi) + gain difference".into()),
         ("Frame".into(), "local ENU at the site centre; scale error < 0.1 % over 25 km".into()),
         ("Empty cells".into(), "cells no ray reached are shown transparent and counted as 'no path found': raise rays or depth to fill them".into()),
-        ("Not modelled".into(), "foliage volume loss, weather, interference and SINR (next), polarisation mismatch".into()),
+        ("Not modelled".into(), "foliage volume loss, weather, polarisation mismatch".into()),
         ("Fidelity".into(), "Engineering (ray tracing); indicative, not calibrated against measurements".into()),
     ];
-    Ok(finish(project, &p, s, (meas_grid.nx, meas_grid.ny, cx, cy), values, txs.len(), model_card, warnings, t0, &progress))
+    let aoi = aoi_stats(&values, p.bbox, meas_grid.nx, meas_grid.ny, &mission, s.threshold_dbm);
+    Ok(finish(project, &p, s, (meas_grid.nx, meas_grid.ny, cx, cy), values, aoi, noise, txs.len(), model_card, warnings, t0, &progress))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,6 +671,8 @@ fn finish(
     s: &CoverageSettings,
     (nx, ny, cx, cy): (usize, usize, f64, f64),
     values: Vec<f32>,
+    aoi: Vec<AoiStats>,
+    noise_dbm: f64,
     transmitters: usize,
     model_card: Vec<(String, String)>,
     warnings: Vec<String>,
@@ -489,7 +691,10 @@ fn finish(
         cell_m: (cx, cy),
         values,
         threshold_dbm: s.threshold_dbm,
+        unit: if s.product == "sinr" { "dB".into() } else { "dBm".into() },
         stats,
+        aoi,
+        noise_dbm,
         transmitters,
         model_card,
         warnings,
@@ -533,14 +738,16 @@ pub async fn preview_node(
         .radios
         .iter()
         .filter(|r| r.enabled && (r.function == Function::Comms) == comms)
-        .map(|r| TxRadio { radio: r.clone(), at, height_agl_m: spec.height_agl_m })
+        .map(|r| TxRadio { radio: r.clone(), at, height_agl_m: spec.height_agl_m, in_band_db: 0.0 })
         .collect();
+    let (bgrid, _) = building_raster(store, &state.buildings, &dem, &project, p.bbox).await?;
     let raster = bp_rf::Raster::over(p.bbox, 1.0, 110); // ~110 cells a side: fast
     let cells = raster.nx * raster.ny;
     let rx_h = rx_height_m;
+    let product = if comms { "rss" } else { "jamming" };
     let values = tauri::async_runtime::spawn_blocking(move || {
-        let rss = quick_rasters(&dem, &raster, rx_h, &txs);
-        combine(&rss, txs.len(), cells, !comms)
+        let rss = quick_rasters(bp_rf::Surface { dem: &dem, buildings: Some(&bgrid) }, &raster, rx_h, &txs);
+        combine(&rss, &txs, cells, product, -100.0)
     })
     .await
     .map_err(err)?;
@@ -643,11 +850,12 @@ mod tests {
         let node = store.create_node(&project, "e2e", Some("relay-uhf"), p.center, &spec).await.unwrap();
         let settings = CoverageSettings {
             engine: std::env::var("BP_RF_ENGINE").unwrap_or_else(|_| "sionna".into()),
-            product: "comms".into(), node: None, radio: None, rx_height_m: 1.5, cell_m: None,
+            product: "rss".into(), rx_height_m: 1.5, cell_m: None,
             threshold_dbm: -90.0, max_depth: 2, diffraction: true, seed: 1, band_mhz: None, overrides: vec![], key: None,
             samples_per_tx: std::env::var("BP_RF_SAMPLES").ok().and_then(|v| v.parse().ok()).unwrap_or(200_000),
         };
-        let r = coverage(&store, &dem, &project, &settings, |st, m| eprintln!("[{st}] {m}")).await;
+        let cache = tokio::sync::Mutex::new(None);
+        let r = coverage(&store, &dem, &cache, &project, &settings, |st, m| eprintln!("[{st}] {m}")).await;
         store.delete_node(&node.id).await.unwrap();
         let r = r.unwrap();
         eprintln!("{}x{} cells, {} tx, {:.1} s, stats {:?}, warnings {:?}", r.nx, r.ny, r.transmitters, r.timing_s, r.stats, r.warnings);

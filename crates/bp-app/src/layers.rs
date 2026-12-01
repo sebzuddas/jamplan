@@ -38,6 +38,8 @@ fn emit(app: &AppHandle, project: &str, layer: &str, state: &str, message: impl 
 
 #[derive(Serialize)]
 pub struct LayerSummary {
+    /// Area each layer was last fetched for (absent: unknown, fetch again).
+    extents: std::collections::BTreeMap<String, bp_geo::BBox>,
     dem: Option<DemSummary>,
     /// Lowest and highest valid DEM height [m], for the elevation colour ramp.
     dem_range: Option<(f32, f32)>,
@@ -55,6 +57,7 @@ pub async fn layer_summary(state: tauri::State<'_, AppState>, project: String) -
         Some(it.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v))))
     });
     Ok(LayerSummary {
+        extents: store.layer_extents(&project).await.map_err(err)?,
         dem_range,
         dem: store.dem_summary(&project).await.map_err(err)?,
         osm: store.osm_counts(&project).await.map_err(err)?,
@@ -65,7 +68,14 @@ pub async fn layer_summary(state: tauri::State<'_, AppState>, project: String) -
 /// Start fetching the given layers (default: all) in the background. Progress arrives as
 /// `layer_progress` events; the command returns immediately.
 #[tauri::command]
-pub async fn load_layers(app: AppHandle, state: tauri::State<'_, AppState>, project: String, layers: Option<Vec<String>>) -> Result<(), String> {
+pub async fn load_layers(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    project: String,
+    layers: Option<Vec<String>>,
+    full: Option<bool>,
+) -> Result<(), String> {
+    let full = full.unwrap_or(false);
     let p = state.store().await?.get_project(&project).await.map_err(err)?.ok_or_else(|| format!("no project {project}"))?;
     let layers = layers.unwrap_or_else(|| FETCHED.iter().map(|s| s.to_string()).collect());
     for layer in layers {
@@ -79,7 +89,7 @@ pub async fn load_layers(app: AppHandle, state: tauri::State<'_, AppState>, proj
             emit(&app, &p.id, &layer, "loading", "starting", 0, 0);
             let result = match layer.as_str() {
                 "dem" => load_dem(&app, &state, &p).await,
-                "osm" => load_osm(&app, &state, &p).await,
+                "osm" => load_osm(&app, &state, &p, full).await,
                 "imagery" => load_imagery(&app, &state, &p).await,
                 other => Err(format!("unknown layer {other}")),
             };
@@ -122,6 +132,7 @@ async fn load_dem(app: &AppHandle, state: &AppState, p: &Project) -> Result<Stri
     }
     emit(app, &p.id, "dem", "loading", "clipping and storing", total, total);
     store.replace_dem(&p.id, clip, &got).await.map_err(err)?;
+    store.set_layer_extent(&p.id, "dem", clip).await.map_err(err)?;
     state.forget_dem().await;
     let res = store.dem_summary(&p.id).await.map_err(err)?.and_then(|s| s.resolution_m);
     Ok(match res {
@@ -130,16 +141,32 @@ async fn load_dem(app: &AppHandle, state: &AppState, p: &Project) -> Result<Stri
     })
 }
 
-async fn load_osm(app: &AppHandle, state: &AppState, p: &Project) -> Result<String, String> {
-    emit(app, &p.id, "osm", "loading", "querying Overpass", 0, 2);
-    let json = sources::fetch_overpass(&state.net, p.bbox).await.map_err(err)?;
-    emit(app, &p.id, "osm", "loading", "parsing and storing", 1, 2);
-    let features = tauri::async_runtime::spawn_blocking(move || bp_geo::osm::parse_overpass(&json))
-        .await
-        .map_err(err)?
-        .map_err(err)?;
+/// OSM for the site. When the site grew and `full` is not asked for, only the added strips are
+/// fetched and merged (smaller Overpass queries; existing features and edits stay).
+async fn load_osm(app: &AppHandle, state: &AppState, p: &Project, full: bool) -> Result<String, String> {
     let store = state.store().await?;
-    store.replace_osm(&p.id, &features).await.map_err(err)?;
+    let old = store.layer_extents(&p.id).await.map_err(err)?.get("osm").copied();
+    let regions = match old {
+        Some(o) if !full => bp_geo::extent::strips(p.bbox, o),
+        _ => vec![p.bbox],
+    };
+    let replace = regions.len() == 1 && regions[0] == p.bbox;
+    let n = regions.len() as u32;
+    for (k, r) in regions.iter().enumerate() {
+        let what = if replace { "querying Overpass".to_owned() } else { format!("querying Overpass for added strip {}/{n}", k + 1) };
+        emit(app, &p.id, "osm", "loading", what, k as u32, n + 1);
+        let json = sources::fetch_overpass(&state.net, *r).await.map_err(err)?;
+        let features = tauri::async_runtime::spawn_blocking(move || bp_geo::osm::parse_overpass(&json))
+            .await
+            .map_err(err)?
+            .map_err(err)?;
+        if replace {
+            store.replace_osm(&p.id, &features).await.map_err(err)?;
+        } else {
+            store.merge_osm(&p.id, &features).await.map_err(err)?;
+        }
+    }
+    store.set_layer_extent(&p.id, "osm", p.bbox).await.map_err(err)?;
     let c = store.osm_counts(&p.id).await.map_err(err)?;
     Ok(format!("{} roads, {} buildings, {} power, {} vegetation", c.roads, c.buildings, c.power, c.vegetation))
 }
@@ -166,6 +193,7 @@ async fn load_imagery(app: &AppHandle, state: &AppState, p: &Project) -> Result<
         .await
         .map_err(err)?;
 
+    store.set_layer_extent(&p.id, "imagery", p.bbox).await.map_err(err)?;
     let key = format!("s2/{}", scene.item_id);
     let tiles: Vec<(u8, u32, u32)> = IMAGERY_PREFETCH_ZOOMS
         .flat_map(|z| bp_geo::tile::tiles_covering(p.bbox, z).into_iter().map(move |(x, y)| (z, x, y)))

@@ -5,7 +5,9 @@
 
 mod features;
 mod layers;
+mod mission;
 mod nodes;
+pub use mission::{Band, MissionFeature};
 mod project;
 pub use nodes::RfNode;
 pub use features::{ImportReport, UserFeature, UserLayer};
@@ -158,6 +160,13 @@ mod tests {
         ];
         let r = store.import_features(&p.id, "import", "test.geojson", &feats).await.unwrap();
         assert_eq!((r.imported, r.repaired, r.skipped.len(), r.layer.feature_count), (1, 1, 1, 1));
+
+        // An important asset with a 100 m buffer keeps nodes out within 100 m, not beyond.
+        store.set_layer_role(&layer.id, "asset", 100.0).await.unwrap();
+        let corner = bp_geo::LonLat { lon: -3.19 - 0.0010, lat: 55.95 }; // ~62 m west of the area
+        let far = bp_geo::LonLat { lon: -3.19 - 0.0030, lat: 55.95 }; // ~188 m west
+        assert!(store.keepout_violation(&p.id, corner).await.unwrap().is_some());
+        assert!(store.keepout_violation(&p.id, far).await.unwrap().is_none());
 
         sqlx::query("DELETE FROM project WHERE id::text = $1").bind(&p.id).execute(store.pool()).await.unwrap();
     }

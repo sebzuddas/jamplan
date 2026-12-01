@@ -1,7 +1,9 @@
 <script lang="ts">
   import { app } from '../stores/app.svelte'
   import { groupOf, layerById } from '../stores/layers.svelte'
-  import { features, fmtArea, fmtLength, patchUserLayer, removeFeature, removeUserLayer, renameFeature } from '../stores/features.svelte'
+  import { features, fmtArea, fmtLength, patchUserLayer, removeFeature, removeUserLayer, renameFeature, setRole, type Role } from '../stores/features.svelte'
+  import { computeVisibleBands } from '../stores/assets.svelte'
+  import type { UserLayer } from '../types'
   import { reloads } from '../project.svelte'
   import { updateOsmFeature } from '../ipc'
 
@@ -16,6 +18,20 @@
   const osm = $derived(app.selection.kind === 'feature' ? app.selection.osm : undefined)
   const heightEditable = $derived(!!osm && (osm.layerId === 'buildings' || osm.layerId === 'vegetation'))
   let editError = $state<string | null>(null)
+  let roleError = $state<string | null>(null)
+
+  const roleOf = (l: UserLayer): Role => (l.kind === 'aoi' || l.kind === 'asset' ? l.kind : 'plain')
+
+  async function applyRole(l: UserLayer, role: Role, buffer: number) {
+    roleError = null
+    if (!Number.isFinite(buffer) || buffer < 0 || buffer > 10000) return void (roleError = 'Buffer must be 0 to 10 000 m.')
+    try {
+      await setRole(l.id, role, buffer)
+      computeVisibleBands() // AoI statistics follow the new role
+    } catch (e) {
+      roleError = String(e)
+    }
+  }
 
   async function saveOsm(patch: { heightM?: number; tags?: Record<string, string> }) {
     if (!osm || app.selection.kind !== 'feature') return
@@ -41,11 +57,32 @@
   }
 </script>
 
+{#snippet roleEditor(l: UserLayer)}
+  <div class="role">
+    <label class="field">Role
+      <select value={roleOf(l)} onchange={(e) => applyRole(l, (e.target as HTMLSelectElement).value as Role, l.buffer_m)}>
+        <option value="plain">Plain layer</option>
+        <option value="aoi">Area of interest (needs signal)</option>
+        <option value="asset">Important asset (to protect)</option>
+      </select>
+    </label>
+    {#if roleOf(l) !== 'plain'}
+      <label class="field">Keep-out buffer (m)
+        <input type="number" min="0" max="10000" step="1" value={l.buffer_m}
+          onchange={(e) => applyRole(l, roleOf(l), Number((e.target as HTMLInputElement).value))} />
+      </label>
+      <p class="hint">{roleOf(l) === 'aoi' ? 'Coverage statistics are reported for this area in RF analysis.' : 'Marked for protection.'}
+        {l.buffer_m > 0 ? ` RF nodes cannot be placed within ${l.buffer_m} m of it.` : ' Set a buffer to keep RF nodes away from it.'}</p>
+    {/if}
+    {#if roleError}<p class="err">{roleError}</p>{/if}
+  </div>
+{/snippet}
+
 <section class="panel">
   <header>Properties</header>
   <div class="body">
     {#if drawn}
-      <h3>{KIND[drawn.kind]}{drawnLayer?.kind === 'imported' ? ` in ${drawnLayer.name}` : ''}</h3>
+      <h3>{KIND[drawn.kind]}{drawnLayer && drawnLayer.kind !== 'drawn' ? ` in ${drawnLayer.name}` : ''}</h3>
       <label class="field">Name
         <input value={drawn.name} onchange={(e) => renameFeature(drawn.id, (e.target as HTMLInputElement).value)} />
       </label>
@@ -65,6 +102,7 @@
         </tbody>
       </table>
       <p class="hint">Lengths and areas are measured on the WGS84 ellipsoid.</p>
+      {#if drawnLayer}{@render roleEditor(drawnLayer)}{/if}
       <button class="danger" onclick={() => removeFeature(drawn.id)}>Delete {KIND[drawn.kind].toLowerCase()}</button>
     {:else if app.selection.kind === 'feature'}
       <h3>{layerById(app.selection.layerId)?.name ?? app.selection.layerId}{osm?.edited ? ' (edited)' : ''}</h3>
@@ -89,7 +127,7 @@
       </table>
     {:else if layer?.user}
       {@const u = layer.user}
-      <h3>{u.kind === 'drawn' ? 'Drawn layer' : 'Imported layer'}</h3>
+      <h3>{({ drawn: 'Drawn layer', imported: 'Imported layer', aoi: 'Area of interest', asset: 'Important asset' })[u.kind]}</h3>
       <label class="field">Name
         <input value={u.name} onchange={(e) => patchUserLayer(u.id, { name: (e.target as HTMLInputElement).value })} />
       </label>
@@ -100,6 +138,7 @@
           <tr><th>Opacity</th><td>{Math.round(layer.opacity * 100)} %</td></tr>
         </tbody>
       </table>
+      {@render roleEditor(u)}
       <button class="danger" onclick={() => removeUserLayer(u.id)}>Delete layer</button>
     {:else if layer}
       <h3>{layer.name}</h3>
@@ -146,5 +185,7 @@
   .hint { color: var(--muted); }
   .err { color: #ff6b6b; margin: 0 0 6px; }
   .field { display: flex; flex-direction: column; gap: 3px; color: var(--muted); margin-bottom: 8px; }
+  .role { margin: 8px 0; padding: 6px; border: 1px solid var(--border); border-radius: 4px; }
+  .role select { background: #1e1f22; color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 3px 5px; font: inherit; }
   .danger { margin-top: 4px; border-color: #7a3030; color: #ff8a8a; }
 </style>

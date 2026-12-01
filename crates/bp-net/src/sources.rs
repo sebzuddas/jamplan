@@ -75,25 +75,26 @@ pub fn overpass_query(b: BBox) -> String {
     )
 }
 
-/// Query Overpass, trying `BP_OVERPASS_URL` (if set) or each public instance, two rounds.
+/// Query Overpass: up to three rounds over the instances (or `BP_OVERPASS_URL`), main instance
+/// first, with backoff. Each request may take up to 200 s (the query asks the server for 180 s).
+/// Measured 1 Dec 2026 on a 7 x 8 km site: main 45 s / 4.7 MB, one mirror timed out, one 504.
 pub async fn fetch_overpass(net: &Net, b: BBox) -> Result<String, NetError> {
     let urls: Vec<String> = match std::env::var("BP_OVERPASS_URL") {
         Ok(u) => vec![u],
         Err(_) => OVERPASS_URLS.iter().map(|s| s.to_string()).collect(),
     };
     let query = overpass_query(b);
+    let timeout = std::time::Duration::from_secs(200);
     let mut last = None;
-    for round in 0..2 {
+    for round in 0..3u64 {
         for url in &urls {
-            match net.post_form_text(url, &[("data", &query)]).await {
+            match net.post_form_text_timeout(url, &[("data", &query)], timeout).await {
                 Ok(text) => return Ok(text),
                 Err(NetError::Offline) => return Err(NetError::Offline),
                 Err(e) => last = Some(e),
             }
         }
-        if round == 0 {
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        }
+        tokio::time::sleep(std::time::Duration::from_secs(5 * (round + 1))).await;
     }
     Err(last.expect("at least one Overpass URL"))
 }

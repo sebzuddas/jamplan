@@ -38,6 +38,30 @@ pub fn expand_km(b: BBox, km: f64) -> BBox {
     BBox { west: b.west - dlon, south: (b.south - dlat).max(-85.0), east: b.east + dlon, north: (b.north + dlat).min(85.0) }
 }
 
+/// The parts of `new` not covered by `old`, as up to four rectangles (west, east, south, north
+/// strips). Empty if `old` covers `new`; `[new]` if they do not overlap.
+pub fn strips(new: BBox, old: BBox) -> Vec<BBox> {
+    let (x0, x1) = (new.west.max(old.west), new.east.min(old.east));
+    let (y0, y1) = (new.south.max(old.south), new.north.min(old.north));
+    if x0 >= x1 || y0 >= y1 {
+        return vec![new];
+    }
+    let mut out = Vec::new();
+    if new.west < old.west {
+        out.push(BBox { west: new.west, south: new.south, east: old.west, north: new.north });
+    }
+    if new.east > old.east {
+        out.push(BBox { west: old.east, south: new.south, east: new.east, north: new.north });
+    }
+    if new.south < old.south {
+        out.push(BBox { west: x0, south: new.south, east: x1, north: old.south });
+    }
+    if new.north > old.north {
+        out.push(BBox { west: x0, south: old.north, east: x1, north: new.north });
+    }
+    out
+}
+
 /// Reasons an edited extent is rejected.
 pub fn validate_bbox(b: BBox) -> Result<(f64, f64), String> {
     if !(b.west < b.east && b.south < b.north) {
@@ -102,6 +126,13 @@ mod tests {
             let ns = dist_m(LonLat { lon: c.lon, lat: b.south }, LonLat { lon: c.lon, lat: b.north });
             assert!((ew - 5000.0).abs() < 40.0, "lat {lat}: E-W {ew}");
             assert!((ns - 5000.0).abs() < 40.0, "lat {lat}: N-S {ns}");
+            // Growing a box west and north yields exactly two strips that, with the old box, tile it.
+            let grown = BBox { west: b.west - 0.01, north: b.north + 0.01, ..b };
+            let s = strips(grown, b);
+            assert_eq!(s.len(), 2);
+            let area = |x: &BBox| (x.east - x.west) * (x.north - x.south);
+            assert!((s.iter().map(area).sum::<f64>() + area(&b) - area(&grown)).abs() < 1e-12);
+            assert!(strips(b, grown).is_empty());
             let (w, h) = bbox_size_km(b); // exact inverse of square_bbox
             assert!((w - 5.0).abs() < 1e-9 && (h - 5.0).abs() < 1e-9);
         }

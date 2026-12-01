@@ -14,7 +14,8 @@ export const listProjects = () => invoke<Project[]>('list_projects')
 export const openProject = (id: string) => invoke<Project>('open_project', { id })
 
 export const layerSummary = (project: string) => invoke<LayerSummary>('layer_summary', { project })
-export const loadLayers = (project: string, layers?: FetchedLayer[]) => invoke<void>('load_layers', { project, layers })
+/** `full`: fetch the whole site again (refresh); otherwise only what is missing (e.g. strips after a resize). */
+export const loadLayers = (project: string, layers?: FetchedLayer[], full = false) => invoke<void>('load_layers', { project, layers, full })
 export const elevationAt = (project: string, lon: number, lat: number) =>
   invoke<number | null>('elevation_at', { project, lon, lat })
 export const fetchTile = (layer: string, project: string, z: number, x: number, y: number) =>
@@ -58,3 +59,10 @@ export const onRfProgress = (cb: (p: { stage: string; message: string }) => void
   listen<{ stage: string; message: string }>('rf_progress', (e) => cb(e.payload))
 export const previewNode = (project: string, archetype: string, lon: number, lat: number, thresholdDbm: number, rxHeightM: number) =>
   invoke<Preview>('preview_node', { project, archetype, lon, lat, thresholdDbm, rxHeightM })
+
+import type { StoredBand } from './types'
+export const listBands = (project: string) => invoke<StoredBand[]>('list_bands', { project })
+export const createBand = (project: string, name: string, loMhz: number, hiMhz: number) => invoke<StoredBand>('create_band', { project, name, loMhz, hiMhz })
+export const deleteBand = (id: string) => invoke<void>('delete_band', { id })
+export const setLayerRole = (id: string, kind: string, bufferM: number) => invoke<void>('set_layer_role', { id, kind, bufferM })
+export const keepoutZones = (project: string) => invoke<import('geojson').FeatureCollection>('keepout_zones', { project })

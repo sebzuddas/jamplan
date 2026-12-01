@@ -38,6 +38,9 @@ export const bindings: Record<string, MapLayerPart[]> = {
   // User groups: per-layer opacity is in the feature data; these parts follow the group only.
   'g-drawn': userParts('drawn'),
   'g-imported': userParts('imported'),
+  'g-aoi': userParts('aoi'),
+  'g-asset': userParts('asset'),
+  keepout: [part('keepout-fill', 'fill-opacity', 0.14), part('keepout-line', 'line-opacity')],
   'rf-nodes': [part('rf-node-ring', 'circle-opacity'), part('rf-node', 'circle-opacity')],
   site: [part('site-fill', 'fill-opacity', 0.06), part('site-line', 'line-opacity'), part('site-handles', 'circle-opacity', 1, '2d')],
 }
@@ -60,7 +63,7 @@ export const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB
 export const corners = (b: { west: number; south: number; east: number; north: number }) =>
   [[b.west, b.north], [b.east, b.north], [b.east, b.south], [b.west, b.south]] as [[number, number], [number, number], [number, number], [number, number]]
 
-export const CLICKABLE = ['rf-node', ...USER_IDS('drawn'), ...USER_IDS('imported'), 'site-fill', 'buildings', 'buildings-3d', 'vegetation', 'vegetation-3d', 'roads', 'pw-trans', 'pw-dist', 'pw-sub-area', 'pw-sub-point', 'pw-plant-area', 'pw-plant-point', 'pw-tower']
+export const CLICKABLE = ['rf-node', ...USER_IDS('aoi'), ...USER_IDS('asset'), ...USER_IDS('drawn'), ...USER_IDS('imported'), 'site-fill', 'buildings', 'buildings-3d', 'vegetation', 'vegetation-3d', 'roads', 'pw-trans', 'pw-dist', 'pw-sub-area', 'pw-sub-point', 'pw-plant-area', 'pw-plant-point', 'pw-tower']
 
 const OSM = '© OpenStreetMap contributors'
 
@@ -93,6 +96,7 @@ export function buildStyle(p: Project | null): StyleSpecification {
     'user-features': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'draw-sketch': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'rf-nodes': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+    keepout: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'rf-preview': { type: 'image', url: BLANK_PNG, coordinates: corners(p.bbox) },
   } satisfies Record<string, SourceSpecification>)
 
@@ -129,8 +133,12 @@ export function buildStyle(p: Project | null): StyleSpecification {
     { id: 'rf-node', type: 'circle', source: 'rf-nodes',
       paint: { 'circle-radius': 7, 'circle-stroke-color': '#111', 'circle-stroke-width': 1,
                'circle-color': ['match', ['get', 'mix'], 'comms', '#2e86de', 'jam', '#e74c3c', 'mixed', '#8e44ad', '#7f8c8d'] } },
+    { id: 'keepout-fill', type: 'fill', source: 'keepout', paint: { 'fill-color': '#e74c3c' } },
+    { id: 'keepout-line', type: 'line', source: 'keepout', paint: { 'line-color': '#e74c3c', 'line-width': 1.5, 'line-dasharray': [3, 2] } },
     ...userLayers('drawn'),
     ...userLayers('imported'),
+    ...userLayers('aoi'),
+    ...userLayers('asset'),
     { id: 'sketch-fill', type: 'fill', source: 'draw-sketch', filter: ['==', ['get', 'part'], 'fill'],
       paint: { 'fill-color': DRAWN, 'fill-opacity': 0.15 } },
     { id: 'sketch-line', type: 'line', source: 'draw-sketch', filter: ['==', ['get', 'part'], 'line'],
@@ -163,13 +171,16 @@ const DRAWN_SEL = '#ffd400'
 /** Paint value that differs for the selected drawn feature. */
 const selected = (on: unknown, off: unknown) => ['case', ['get', 'selected'], on, off] as never
 
-function userParts(g: 'drawn' | 'imported'): MapLayerPart[] {
+type UserGroup = 'drawn' | 'imported' | 'aoi' | 'asset'
+const USER_COLOUR: Record<UserGroup, string> = { drawn: '#d633c4', imported: '#1f9bd6', aoi: '#2ecc71', asset: '#f39c12' }
+
+function userParts(g: UserGroup): MapLayerPart[] {
   return [part(`${g}-area`, 'fill-opacity', 1), part(`${g}-outline`, 'line-opacity'), part(`${g}-line`, 'line-opacity'), part(`${g}-point`, 'circle-opacity')]
 }
 
 /** Style layers for one user group. Opacity per user layer comes from the feature's `opacity`. */
-function userLayers(g: 'drawn' | 'imported'): LayerSpecification[] {
-  const colour = g === 'drawn' ? DRAWN : IMPORTED
+function userLayers(g: UserGroup): LayerSpecification[] {
+  const colour = USER_COLOUR[g]
   const inGroup = ['==', ['get', 'group'], g]
   const kind = (k: string) => ['all', inGroup, ['==', ['get', 'kind'], k]] as never
   const op = (base: number) => ['*', base, ['coalesce', ['get', 'opacity'], 1]] as never
@@ -189,7 +200,6 @@ function userLayers(g: 'drawn' | 'imported'): LayerSpecification[] {
   ]
 }
 
-const IMPORTED = '#1f9bd6'
 
 /** OpenInfraMap's voltage colour scale (same OSM data, styled their way for readability). */
 const KV_COLOURS: [number, string][] = [[0, '#7a7a85'], [10, '#6e97b8'], [25, '#55b555'], [52, '#b59f10'],

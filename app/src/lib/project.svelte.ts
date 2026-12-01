@@ -4,7 +4,7 @@ import { restore, setSourceStatus, snapshot, type SavedTree } from './stores/lay
 import { getLayerState, layerSummary, loadLayers, onLayerProgress, setLayerState } from './ipc'
 import { rememberProject } from './session'
 import { loadFeatures } from './stores/features.svelte'
-import { loadAssets } from './stores/assets.svelte'
+import { computeVisibleBands, loadAssets } from './stores/assets.svelte'
 import type { BBox, FetchedLayer, LayerSummary, Project } from './types'
 import { DEM_MARGIN_KM, expandKm } from './map/siteEdit'
 
@@ -23,13 +23,17 @@ function applySummary(s: LayerSummary) {
   if (s.imagery) setSourceStatus('imagery', 'ready', `Sentinel-2 ${s.imagery.acquired_at.slice(0, 10)}, ${s.imagery.cloud_cover?.toFixed(0) ?? '?'} % cloud`)
 }
 
+/**
+ * Layers to fetch: never fetched, or fetched for an area that no longer covers the site (the
+ * site grew, or a fetch was interrupted). Fetching replaces the layer for the whole site.
+ */
 function missing(s: LayerSummary, p: Project): FetchedLayer[] {
   const out: FetchedLayer[] = []
-  // Also re-fetch terrain stored before the 5 km margin existed, or after the site grew.
-  const want = expandKm(p.bbox, DEM_MARGIN_KM * 0.8)
-  if (!s.dem || !s.dem.bounds || !covers(s.dem.bounds, want)) out.push('dem')
-  if (s.osm.roads + s.osm.buildings + s.osm.power + s.osm.vegetation === 0) out.push('osm')
-  if (!s.imagery) out.push('imagery')
+  const site = p.bbox
+  const dem = s.extents.dem ?? s.dem?.bounds
+  if (!s.dem || !dem || !covers(dem, expandKm(site, DEM_MARGIN_KM * 0.8))) out.push('dem')
+  if (!s.extents.osm || !covers(s.extents.osm, site)) out.push('osm')
+  if (!s.imagery || !s.extents.imagery || !covers(s.extents.imagery, site)) out.push('imagery')
   return out
 }
 
@@ -64,7 +68,7 @@ export async function extentChanged(p: Project) {
 }
 
 export async function refreshLayer(layer: FetchedLayer) {
-  if (app.project) await loadLayers(app.project.id, [layer])
+  if (app.project) await loadLayers(app.project.id, [layer], true)
 }
 
 /** Bumped whenever a fetch finishes, so the map reloads that layer's tiles. */
@@ -77,6 +81,8 @@ export function listenProgress() {
     setSourceStatus(p.layer, p.state === 'ready' ? 'ready' : p.state, p.message, progress)
     if (p.state === 'ready') {
       reloads[p.layer]++
+      // New buildings or terrain change the RF result: recompute the visible band layers.
+      if (p.layer === 'osm' || p.layer === 'dem') computeVisibleBands()
       const s = await layerSummary(p.project_id)
       if (app.project?.id === p.project_id) app.summary = s
     }

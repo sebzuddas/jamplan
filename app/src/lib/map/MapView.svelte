@@ -117,7 +117,7 @@
       const present = CLICKABLE.filter((id) => m.getLayer(id) && m.getLayoutProperty(id, 'visibility') !== 'none')
       const hit = m.queryRenderedFeatures(e.point, { layers: present })[0]
       if (hit?.layer.id === 'rf-node') return void ((assets.openNode = String(hit.properties.id)), (app.selection = { kind: 'none' }))
-      if (hit && /^(drawn|imported)-/.test(hit.layer.id)) app.selection = { kind: 'drawn', id: String(hit.properties.id) }
+      if (hit && /^(drawn|imported|aoi|asset)-/.test(hit.layer.id)) app.selection = { kind: 'drawn', id: String(hit.properties.id) }
       else app.selection = hit ? flattenProps(panelIdOf(hit.layer.id), { ...hit.properties }) : { kind: 'none' }
     })
     drawing = enableDrawing(m, {
@@ -222,6 +222,12 @@
     void features.list.length
     const data = featuresGeoJson(app.selection.kind === 'drawn' ? app.selection.id : null)
     ;(map?.getSource('user-features') as GeoJSONSource | undefined)?.setData(data)
+  })
+
+  // Keep-out zones (mission buffers).
+  $effect(() => {
+    void styleRev
+    ;(map?.getSource('keepout') as GeoJSONSource | undefined)?.setData(features.keepout)
   })
 
   // RF nodes and their labels.

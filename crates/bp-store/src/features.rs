@@ -32,6 +32,8 @@ pub struct UserLayer {
     pub opacity: f64,
     pub sort: i32,
     pub feature_count: i64,
+    /// Keep-out buffer [m] (areas of interest and important assets).
+    pub buffer_m: f64,
 }
 
 /// Result of importing one file layer.
@@ -54,13 +56,13 @@ const SELECT: &str = "SELECT id::text, layer_id::text, kind, name, ST_AsGeoJSON(
     FROM user_feature";
 
 const LAYER_SELECT: &str = "SELECT l.id::text, l.name, l.kind, l.source, l.visible, l.opacity, l.sort,
-        (SELECT count(*) FROM user_feature f WHERE f.layer_id = l.id)
+        (SELECT count(*) FROM user_feature f WHERE f.layer_id = l.id), l.buffer_m
     FROM user_layer l";
 
-type LayerRow = (String, String, String, Option<String>, bool, f64, i32, i64);
+type LayerRow = (String, String, String, Option<String>, bool, f64, i32, i64, f64);
 
-fn layer_from((id, name, kind, source, visible, opacity, sort, feature_count): LayerRow) -> UserLayer {
-    UserLayer { id, name, kind, source, visible, opacity, sort, feature_count }
+fn layer_from((id, name, kind, source, visible, opacity, sort, feature_count, buffer_m): LayerRow) -> UserLayer {
+    UserLayer { id, name, kind, source, visible, opacity, sort, feature_count, buffer_m }
 }
 
 fn from_row((id, layer_id, kind, name, geojson, properties, length_m, area_m2): Row) -> anyhow::Result<UserFeature> {

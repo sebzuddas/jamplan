@@ -27,8 +27,8 @@ export interface GroupNode {
   visible: boolean
   collapsed: boolean
   children: LayerNode[]
-  /** Groups whose children are user layers. */
-  dynamic?: 'drawn' | 'imported'
+  /** Groups whose children are user layers of this kind. */
+  dynamic?: 'drawn' | 'imported' | 'aoi' | 'asset'
 }
 
 const L = (id: string, name: string, extra: Partial<LayerNode> = {}): LayerNode => ({
@@ -40,9 +40,15 @@ function defaultTree(): GroupNode[] {
   return [
     // Generated RF layers: nodes, then one coverage raster per frequency band (added at run time).
     { id: 'g-rf', name: 'RF analysis', visible: true, collapsed: false, children: [L('rf-nodes', 'RF nodes', { status: 'ready' })] },
+    // Mission layers: drawn or imported layers given a role; they drive the simulation.
+    { id: 'g-aoi', name: 'Areas of interest', visible: true, collapsed: false, children: [], dynamic: 'aoi' },
+    { id: 'g-asset', name: 'Important assets', visible: true, collapsed: false, children: [], dynamic: 'asset' },
     { id: 'g-drawn', name: 'Drawn', visible: true, collapsed: false, children: [], dynamic: 'drawn' },
     { id: 'g-imported', name: 'Imported', visible: true, collapsed: false, children: [], dynamic: 'imported' },
-    { id: 'g-site', name: 'Site', visible: true, collapsed: false, children: [L('site', 'Site extent', { note: 'no site open' })] },
+    { id: 'g-site', name: 'Site', visible: true, collapsed: false, children: [
+      L('site', 'Site extent', { note: 'no site open' }),
+      L('keepout', 'Keep-out zones', { status: 'ready', note: 'buffers around AoIs and assets' }),
+    ] },
     {
       id: 'g-power', name: 'Power network', visible: true, collapsed: false, children: [
         L('power-transmission', 'Transmission lines (≥ 132 kV)', osm),
@@ -115,7 +121,8 @@ export function setUserLayers(list: UserLayer[]) {
       .sort((a, b) => a.sort - b.sort)
       .map((u) => ({
         id: `user:${u.id}`, name: u.name, visible: u.visible, opacity: u.opacity, status: 'ready' as const,
-        note: u.kind === 'imported' ? `${u.feature_count} features${u.source ? ` · ${u.source}` : ''}` : undefined, user: u,
+        note: u.kind === 'imported' ? `${u.feature_count} features${u.source ? ` · ${u.source}` : ''}`
+          : u.buffer_m > 0 ? `keep-out ${u.buffer_m} m` : undefined, user: u,
       }))
   }
 }

@@ -79,7 +79,12 @@ impl Net {
     }
 
     pub async fn post_form_text(&self, url: &str, form: &[(&str, &str)]) -> Result<String, NetError> {
+        self.post_form_text_timeout(url, form, Duration::from_secs(120)).await
+    }
+
+    /// POST a form with a request timeout of its own (slow APIs such as Overpass).
+    pub async fn post_form_text_timeout(&self, url: &str, form: &[(&str, &str)], timeout: Duration) -> Result<String, NetError> {
         self.check()?;
-        Ok(self.client.post(url).form(form).send().await?.error_for_status()?.text().await?)
+        Ok(self.client.post(url).form(form).timeout(timeout).send().await?.error_for_status()?.text().await?)
     }
 }

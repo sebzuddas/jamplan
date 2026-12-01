@@ -15,7 +15,7 @@
   </span>
   {#if assets.activeBand && assets.bands[assets.activeBand]?.result}
     <span class="cell elev" title="Received power under the cursor (last coverage run)">
-      rx {app.coverage != null ? `${app.coverage.toFixed(1)} dBm` : '—'}
+      rx {app.coverage != null ? `${app.coverage.toFixed(1)} ${assets.bands[assets.activeBand!]?.result?.unit ?? 'dBm'}` : '—'}
     </span>
   {/if}
   <span class="cell">z {app.zoom.toFixed(1)}</span>
