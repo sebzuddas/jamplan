@@ -15,9 +15,12 @@
   import { coverageAt } from '../ipc'
   import { BLANK_PNG, corners } from './bindings'
   import type { ImageSource } from 'maplibre-gl'
-  import { addFeature, features, featuresGeoJson } from '../stores/features.svelte'
+  import { addAoi, addFeature, features, featuresGeoJson, zoneOf } from '../stores/features.svelte'
   import { registerProtocol, tileUrl } from './protocol'
-  import { setMap, zoomToProject } from './controller'
+  import { cancelEdit, setEditor, setMap, startEdit, zoomToProject } from './controller'
+  import { enableVertexEdit } from './vertexEdit'
+  import { shownLayout } from '../stores/opt.svelte'
+  import type { Polygon } from 'geojson'
 
   let container: HTMLDivElement
   let drawing: ReturnType<typeof enableDrawing> | null = null
@@ -112,6 +115,7 @@
       app.terrain = app.view3d ? { on, centre_m: h ?? null } : null
     })
     m.on('click', (e) => {
+      if (app.editing) return // clicks belong to the vertex editor
       if (app.tool === 'node') return void placeNode(e.lngLat.lng, e.lngLat.lat)
       if (app.tool !== 'select') return // drawing tools handle clicks
       const present = CLICKABLE.filter((id) => m.getLayer(id) && m.getLayoutProperty(id, 'visibility') !== 'none')
@@ -122,8 +126,31 @@
     })
     drawing = enableDrawing(m, {
       tool: () => app.tool,
-      onFinish: (kind, geometry) => void addFeature(kind, geometry),
+      onFinish: (kind, geometry) => {
+        if (app.drawingAoi && kind === 'area') {
+          app.drawingAoi = false
+          app.tool = 'select'
+          void addAoi(geometry as Polygon)
+        } else void addFeature(kind, geometry)
+      },
       onSketch: (s) => { app.sketch = s },
+    })
+    const editor = enableVertexEdit(m, (msg) => { app.notice = msg })
+    setEditor(editor)
+    // Double-click a mission area (or its keep-out zone) to reshape it.
+    m.on('dblclick', (e) => {
+      // A double-click that just finished a sketch (the drawing tool prevented its default) is not an edit.
+      if (e.defaultPrevented || app.tool !== 'select' || app.view3d || app.editing) return
+      const ids = ['aoi-area', 'asset-area', 'keepout-fill'].filter((id) => m.getLayer(id) && m.getLayoutProperty(id, 'visibility') !== 'none')
+      const hits = m.queryRenderedFeatures(e.point, { layers: ids })
+      const area = hits.find((h) => h.layer.id !== 'keepout-fill' && h.geometry.type === 'Polygon')
+      const zone = hits.find((h) => h.layer.id === 'keepout-fill')
+      const f = features.list.find((x) => x.id === String(area ? area.properties.id : zone?.properties.feature_id))
+      if (!f) return
+      e.preventDefault() // no double-click zoom
+      if (area && f.geometry.type === 'Polygon') return startEdit({ kind: 'area', featureId: f.id, label: `${f.name} area` }, f.geometry)
+      const g = zoneOf(f.id)
+      if (g) startEdit({ kind: 'keepout', featureId: f.id, label: `${f.name} keep-out` }, g)
     })
     for (const id of CLICKABLE) {
       m.on('mouseenter', id, () => app.tool === 'select' && (m.getCanvas().style.cursor = 'pointer'))
@@ -154,6 +181,8 @@
       app.zoom = m.getZoom()
     })
     return () => {
+      editor.stop()
+      setEditor(null)
       stopNodeDrag()
       labels?.clear()
       drawing?.stop()
@@ -230,6 +259,16 @@
     ;(map?.getSource('keepout') as GeoJSONSource | undefined)?.setData(features.keepout)
   })
 
+  // Optimised layout: the running optimiser's best so far, or the selected run's best.
+  $effect(() => {
+    void styleRev
+    const sites = shownLayout().filter((x) => x.on)
+    ;(map?.getSource('opt-layout') as GeoJSONSource | undefined)?.setData({
+      type: 'FeatureCollection',
+      features: sites.map((x) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [x.lon, x.lat] }, properties: {} })),
+    })
+  })
+
   // RF nodes and their labels.
   $effect(() => {
     void styleRev
@@ -289,6 +328,19 @@
   })
   $effect(() => {
     if (app.tool !== 'node') assets.preview = null
+  })
+
+  // The vertex editor works in 2D with the Select tool on the open project: stop it otherwise.
+  $effect(() => {
+    if (app.tool !== 'select' || app.view3d) untrack(() => cancelEdit())
+  })
+  let editProject: string | undefined
+  $effect(() => {
+    const id = app.project?.id
+    untrack(() => {
+      if (id !== editProject) cancelEdit()
+      editProject = id
+    })
   })
 
   // Tool changes: drop any unfinished sketch, set the cursor, and stop double-click zooming

@@ -6,6 +6,7 @@
   import PropertiesPanel from './lib/panels/PropertiesPanel.svelte'
   import AssetsPanel from './lib/panels/AssetsPanel.svelte'
   import RfAnalysisPanel from './lib/panels/RfAnalysisPanel.svelte'
+  import MissionOverlay from './lib/panels/MissionOverlay.svelte'
   import { assets, refreshEngine } from './lib/stores/assets.svelte'
   import { onRfProgress } from './lib/ipc'
   import NewSite from './lib/dialogs/NewSite.svelte'
@@ -57,7 +58,7 @@
 <div class="shell">
   <Toolbar />
   <aside class="left"><LayersPanel /></aside>
-  <main class="canvas"><MapView /></main>
+  <main class="canvas"><MapView /><MissionOverlay /></main>
   <aside class="right">
     <div class="props"><PropertiesPanel /></div>
     <div class="assets"><AssetsPanel /></div>

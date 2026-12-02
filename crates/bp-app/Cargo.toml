@@ -27,6 +27,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 bp-world.workspace = true
 bp-rf.workspace = true
+bp-opt.workspace = true
 bp-adapt-sionna.workspace = true
 earcutr = "0.4"
 png.workspace = true

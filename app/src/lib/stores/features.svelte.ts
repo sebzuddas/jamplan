@@ -1,17 +1,17 @@
 // The open project's user layers (drawn and imported) and their features.
-import type { FeatureCollection } from 'geojson'
+import type { FeatureCollection, MultiPolygon, Polygon } from 'geojson'
 import {
-  createFeature, deleteFeature, deleteUserLayer, importLayer, keepoutZones, listFeatures, listUserLayers, setLayerRole,
-  updateFeature, updateUserLayer,
+  createFeature, deleteFeature, deleteUserLayer, importLayer, keepoutZones, listFeatures, listUserLayers, regenerateKeepout,
+  setLayerRole, updateFeature, updateKeepout, updateUserLayer,
 } from '../ipc'
 import type { FeatureKind, UserFeature, UserLayer } from '../types'
-import { app } from './app.svelte'
+import { app, type EditTarget } from './app.svelte'
 import { setUserLayers, tree } from './layers.svelte'
 
 export const features = $state({
   list: [] as UserFeature[],
   layers: [] as UserLayer[],
-  /** Keep-out zones: mission features grown by their buffer. */
+  /** Keep-out zones per mission feature (properties: layer_id, feature_id, edited). */
   keepout: { type: 'FeatureCollection', features: [] } as import('geojson').FeatureCollection,
 })
 
@@ -23,6 +23,7 @@ export async function loadFeatures(project: string | null) {
   if (!project) {
     features.list = []
     features.layers = []
+    features.keepout = { type: 'FeatureCollection', features: [] }
   } else {
     const [layers, list, keepout] = await Promise.all([listUserLayers(project), listFeatures(project), keepoutZones(project)])
     features.layers = layers
@@ -148,11 +149,53 @@ export type Role = 'plain' | 'aoi' | 'asset'
 /**
  * Give a user layer a mission role: area of interest (needs coverage; statistics per area) or
  * important asset (to protect). A buffer [m] makes a keep-out zone where RF nodes cannot go.
+ * `force` replaces keep-out zones edited by hand (see `hasEditedZone`); without it the backend
+ * refuses the change.
  */
-export async function setRole(layerId: string, role: Role, bufferM: number) {
+export async function setRole(layerId: string, role: Role, bufferM: number, force = false) {
   const l = features.layers.find((x) => x.id === layerId)
   if (!l || !app.project) return
   const kind = role === 'plain' ? (l.source ? 'imported' : 'drawn') : role
-  await setLayerRole(layerId, kind, bufferM)
+  await setLayerRole(layerId, kind, bufferM, force)
   await loadFeatures(app.project.id)
+}
+
+/** Some keep-out zone of the layer was edited by hand. */
+export const hasEditedZone = (layerId: string) => features.list.some((f) => f.layer_id === layerId && f.keepout_edited)
+
+/** The stored keep-out zone of a feature, if it has one. */
+export const zoneOf = (featureId: string) =>
+  features.keepout.features.find((z) => z.properties?.feature_id === featureId)?.geometry as MultiPolygon | undefined
+
+/** Create an area of interest from a drawn polygon, named "AoI n", with no buffer yet. */
+export async function addAoi(geometry: Polygon) {
+  const p = app.project
+  if (!p) return
+  const used = features.layers.map((l) => Number(/^AoI (\d+)$/.exec(l.name)?.[1] ?? 0))
+  const name = `AoI ${Math.max(0, ...used) + 1}`
+  try {
+    const { layer, feature } = await createFeature(p.id, 'area', name, geometry)
+    try {
+      await setLayerRole(layer.id, 'aoi', 0)
+    } finally {
+      await loadFeatures(p.id)
+    }
+    app.selection = { kind: 'drawn', id: feature.id }
+    app.notice = null
+  } catch (e) {
+    app.notice = String(e)
+  }
+}
+
+/** Save a shape from the vertex editor: a feature's area, or its keep-out zone (marked edited). */
+export async function saveShape(t: EditTarget, g: Polygon | MultiPolygon) {
+  if (t.kind === 'area') await updateFeature(t.featureId, { geometry: g })
+  else await updateKeepout(t.featureId, g)
+  if (app.project) await loadFeatures(app.project.id)
+}
+
+/** Discard hand edits to a feature's keep-out zone and regenerate it from the buffer. */
+export async function regenerateZone(featureId: string) {
+  await regenerateKeepout(featureId)
+  if (app.project) await loadFeatures(app.project.id)
 }

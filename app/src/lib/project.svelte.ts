@@ -5,6 +5,7 @@ import { getLayerState, layerSummary, loadLayers, onLayerProgress, setLayerState
 import { rememberProject } from './session'
 import { loadFeatures } from './stores/features.svelte'
 import { computeVisibleBands, loadAssets } from './stores/assets.svelte'
+import { loadRuns } from './stores/opt.svelte'
 import type { BBox, FetchedLayer, LayerSummary, Project } from './types'
 import { DEM_MARGIN_KM, expandKm } from './map/siteEdit'
 
@@ -48,6 +49,7 @@ export async function setProject(p: Project | null) {
   restoring = false
   void loadFeatures(p?.id ?? null).catch((e) => console.error(`loading features: ${e}`))
   void loadAssets(p?.id ?? null).catch((e) => console.error(`loading RF nodes: ${e}`))
+  void loadRuns(p?.id ?? null).catch((e) => console.error(`loading optimiser runs: ${e}`))
   for (const src of ['dem', 'osm', 'imagery'] as const) setSourceStatus(src, 'empty', p ? 'not fetched' : undefined)
   if (!p) return
   rememberProject(p.id)

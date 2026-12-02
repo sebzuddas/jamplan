@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '../stores/app.svelte'
   import { groupOf, layerById } from '../stores/layers.svelte'
-  import { features, fmtArea, fmtLength, patchUserLayer, removeFeature, removeUserLayer, renameFeature, setRole, type Role } from '../stores/features.svelte'
+  import { features, fmtArea, fmtLength, hasEditedZone, patchUserLayer, removeFeature, removeUserLayer, renameFeature, setRole, type Role } from '../stores/features.svelte'
   import { computeVisibleBands } from '../stores/assets.svelte'
   import type { UserLayer } from '../types'
   import { reloads } from '../project.svelte'
@@ -22,15 +22,32 @@
 
   const roleOf = (l: UserLayer): Role => (l.kind === 'aoi' || l.kind === 'asset' ? l.kind : 'plain')
 
-  async function applyRole(l: UserLayer, role: Role, buffer: number) {
+  /** A role or buffer change waiting for confirmation, because it would replace a hand-edited keep-out zone. */
+  let pendingRole = $state<{ layerId: string; role: Role; buffer: number } | null>(null)
+  /** Bumped to redraw the role controls from the stored values (after a refused or abandoned change). */
+  let roleRev = $state(0)
+
+  async function applyRole(l: UserLayer, role: Role, buffer: number, force = false) {
     roleError = null
-    if (!Number.isFinite(buffer) || buffer < 0 || buffer > 10000) return void (roleError = 'Buffer must be 0 to 10 000 m.')
+    pendingRole = null
+    if (!Number.isFinite(buffer) || buffer < 0 || buffer > 10000) {
+      roleRev++
+      return void (roleError = 'Buffer must be 0 to 10 000 m.')
+    }
+    if (role === roleOf(l) && buffer === l.buffer_m) return
+    if (!force && hasEditedZone(l.id)) return void (pendingRole = { layerId: l.id, role, buffer })
     try {
-      await setRole(l.id, role, buffer)
+      await setRole(l.id, role, buffer, force)
       computeVisibleBands() // AoI statistics follow the new role
     } catch (e) {
+      roleRev++
       roleError = String(e)
     }
+  }
+
+  function keepEdits() {
+    pendingRole = null
+    roleRev++
   }
 
   async function saveOsm(patch: { heightM?: number; tags?: Record<string, string> }) {
@@ -58,6 +75,7 @@
 </script>
 
 {#snippet roleEditor(l: UserLayer)}
+  {#key roleRev}
   <div class="role">
     <label class="field">Role
       <select value={roleOf(l)} onchange={(e) => applyRole(l, (e.target as HTMLSelectElement).value as Role, l.buffer_m)}>
@@ -74,8 +92,15 @@
       <p class="hint">{roleOf(l) === 'aoi' ? 'Coverage statistics are reported for this area in RF analysis.' : 'Marked for protection.'}
         {l.buffer_m > 0 ? ` RF nodes cannot be placed within ${l.buffer_m} m of it.` : ' Set a buffer to keep RF nodes away from it.'}</p>
     {/if}
+    {#if pendingRole?.layerId === l.id}
+      {@const pr = pendingRole}
+      <p class="err">The keep-out zone was edited by hand. This change replaces it with a generated one.</p>
+      <button onclick={() => applyRole(l, pr.role, pr.buffer, true)}>Replace zone</button>
+      <button onclick={keepEdits}>Keep edits</button>
+    {/if}
     {#if roleError}<p class="err">{roleError}</p>{/if}
   </div>
+  {/key}
 {/snippet}
 
 <section class="panel">

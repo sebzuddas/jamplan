@@ -64,5 +64,21 @@ import type { StoredBand } from './types'
 export const listBands = (project: string) => invoke<StoredBand[]>('list_bands', { project })
 export const createBand = (project: string, name: string, loMhz: number, hiMhz: number) => invoke<StoredBand>('create_band', { project, name, loMhz, hiMhz })
 export const deleteBand = (id: string) => invoke<void>('delete_band', { id })
-export const setLayerRole = (id: string, kind: string, bufferM: number) => invoke<void>('set_layer_role', { id, kind, bufferM })
+/** `force` replaces keep-out zones the user edited by hand (otherwise the change is refused). */
+export const setLayerRole = (id: string, kind: string, bufferM: number, force = false) =>
+  invoke<void>('set_layer_role', { id, kind, bufferM, force })
+export const updateKeepout = (id: string, geometry: import('geojson').Polygon | import('geojson').MultiPolygon) =>
+  invoke<void>('update_keepout', { id, geometry })
+export const regenerateKeepout = (id: string) => invoke<void>('regenerate_keepout', { id })
 export const keepoutZones = (project: string) => invoke<import('geojson').FeatureCollection>('keepout_zones', { project })
+
+// ---- Placement optimisation
+import type { OptIteration, OptProgress, OptSettings, RunSummary } from './types'
+export const optimisePlacement = (project: string, settings: OptSettings) => invoke<RunSummary>('optimise_placement', { project, settings })
+export const cancelOptimisation = () => invoke<void>('cancel_optimisation')
+export const listRuns = (project: string) => invoke<RunSummary[]>('list_runs', { project })
+export const runIterations = (run: string) => invoke<OptIteration[]>('run_iterations', { run })
+export const deleteRun = (run: string) => invoke<void>('delete_run', { run })
+/** Creates RF nodes at the run's switched-on sites (all or none); returns how many. */
+export const saveLayoutAsNodes = (project: string, run: string) => invoke<number>('save_layout_as_nodes', { project, run })
+export const onOptProgress = (cb: (p: OptProgress) => void) => listen<OptProgress>('opt_progress', (e) => cb(e.payload))

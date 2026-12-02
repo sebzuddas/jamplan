@@ -22,6 +22,8 @@ pub struct AppState {
     pub basemap_slots: Semaphore,
     /// Other tile providers.
     pub fetch_slots: Semaphore,
+    /// Cancel flag of the running placement optimisation, if one is running.
+    pub opt_cancel: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 impl AppState {
@@ -35,6 +37,7 @@ impl AppState {
             buildings: Mutex::new(None),
             basemap_slots: Semaphore::new(2),
             fetch_slots: Semaphore::new(6),
+            opt_cancel: std::sync::Mutex::new(None),
         }
     }
 

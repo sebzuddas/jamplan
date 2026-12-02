@@ -53,7 +53,7 @@ pub async fn list_nodes(state: tauri::State<'_, AppState>, project: String) -> R
 }
 
 /// Nodes go inside the site and outside every keep-out zone (mission layers' buffers).
-async fn check_inside(state: &AppState, project: &str, at: LonLat) -> Result<(), String> {
+pub(crate) async fn check_inside(state: &AppState, project: &str, at: LonLat) -> Result<(), String> {
     let store = state.store().await?;
     if !store.inside_site(project, at).await.map_err(err)? {
         return Err("RF nodes must be placed inside the site extent".into());
@@ -128,20 +128,37 @@ pub async fn delete_band(state: tauri::State<'_, AppState>, id: String) -> Resul
 }
 
 /// Make a user layer an area of interest (`aoi`), an important asset (`asset`) or plain
-/// (`drawn`/`imported`), with a keep-out buffer [m].
+/// (`drawn`/`imported`), with a keep-out buffer [m]. Regenerating a hand-edited keep-out zone
+/// needs `force` (the front end asks the user first).
 #[tauri::command]
-pub async fn set_layer_role(state: tauri::State<'_, AppState>, id: String, kind: String, buffer_m: f64) -> Result<(), String> {
-    state.store().await?.set_layer_role(&id, &kind, buffer_m).await.map_err(err)
+pub async fn set_layer_role(state: tauri::State<'_, AppState>, id: String, kind: String, buffer_m: f64, force: Option<bool>) -> Result<(), String> {
+    state.store().await?.set_layer_role(&id, &kind, buffer_m, force.unwrap_or(false)).await.map_err(err)
 }
 
-/// Keep-out zones (mission features grown by their buffer) as a GeoJSON FeatureCollection.
+/// Keep-out zones (stored per mission feature) as a GeoJSON FeatureCollection.
 #[tauri::command]
 pub async fn keepout_zones(state: tauri::State<'_, AppState>, project: String) -> Result<serde_json::Value, String> {
     let zones = state.store().await?.keepout_zones(&project).await.map_err(err)?;
     Ok(serde_json::json!({
         "type": "FeatureCollection",
-        "features": zones.into_iter().map(|(layer, g)| serde_json::json!({ "type": "Feature", "geometry": g, "properties": { "layer_id": layer } })).collect::<Vec<_>>(),
+        "features": zones.into_iter().map(|z| serde_json::json!({
+            "type": "Feature",
+            "geometry": z.geometry,
+            "properties": { "layer_id": z.layer_id, "feature_id": z.feature_id, "edited": z.edited },
+        })).collect::<Vec<_>>(),
     }))
+}
+
+/// Replace a feature's keep-out zone with a shape edited by the user.
+#[tauri::command]
+pub async fn update_keepout(state: tauri::State<'_, AppState>, id: String, geometry: serde_json::Value) -> Result<(), String> {
+    state.store().await?.update_keepout(&id, &geometry).await.map_err(err)
+}
+
+/// Discard hand edits and regenerate a feature's keep-out zone from its layer's buffer.
+#[tauri::command]
+pub async fn regenerate_keepout(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    state.store().await?.regenerate_keepout(&id).await.map_err(err)
 }
 
 // ------------------------------------------------------------------ engine

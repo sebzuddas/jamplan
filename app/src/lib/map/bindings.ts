@@ -52,8 +52,8 @@ export const partsFor = (id: string): MapLayerPart[] => bindings[id] ?? (id.star
 export const panelIdOf = (mapLayerId: string) =>
   Object.entries(bindings).find(([, parts]) => parts.some((p) => p.id === mapLayerId))?.[0]
 
-/** Sketch layers are always drawn on top of everything. */
-export const SKETCH_LAYERS = ['sketch-fill', 'sketch-line', 'sketch-vertex']
+/** Sketch layers (and the optimised layout) are always drawn on top of everything. */
+export const SKETCH_LAYERS = ['opt-site', 'sketch-fill', 'sketch-line', 'sketch-vertex', 'vertex-edit-fill', 'vertex-edit-line', 'vertex-edit-mid', 'vertex-edit-vertex']
 
 const USER_IDS = (g: string) => [`${g}-point`, `${g}-line`, `${g}-outline`, `${g}-area`]
 /** 1x1 transparent PNG: the coverage image before anything is computed. */
@@ -95,8 +95,10 @@ export function buildStyle(p: Project | null): StyleSpecification {
     'site-handles': { type: 'geojson', data: handlesGeoJson(p.bbox) },
     'user-features': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'draw-sketch': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+    'vertex-edit': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'rf-nodes': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     keepout: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+    'opt-layout': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'rf-preview': { type: 'image', url: BLANK_PNG, coordinates: corners(p.bbox) },
   } satisfies Record<string, SourceSpecification>)
 
@@ -139,12 +141,24 @@ export function buildStyle(p: Project | null): StyleSpecification {
     ...userLayers('imported'),
     ...userLayers('aoi'),
     ...userLayers('asset'),
+    // Optimised layout (not yet saved as nodes): hollow amber markers.
+    { id: 'opt-site', type: 'circle', source: 'opt-layout',
+      paint: { 'circle-radius': 8, 'circle-color': 'rgba(255,170,0,0.25)', 'circle-stroke-color': '#ffaa00', 'circle-stroke-width': 2.5 } },
     { id: 'sketch-fill', type: 'fill', source: 'draw-sketch', filter: ['==', ['get', 'part'], 'fill'],
       paint: { 'fill-color': DRAWN, 'fill-opacity': 0.15 } },
     { id: 'sketch-line', type: 'line', source: 'draw-sketch', filter: ['==', ['get', 'part'], 'line'],
       paint: { 'line-color': DRAWN, 'line-width': 2, 'line-dasharray': [2, 1] } },
     { id: 'sketch-vertex', type: 'circle', source: 'draw-sketch', filter: ['==', ['get', 'part'], 'vertex'],
       paint: { 'circle-radius': 4, 'circle-color': '#ffffff', 'circle-stroke-color': DRAWN, 'circle-stroke-width': 2 } },
+    // Vertex editor (vertexEdit.ts): the shape, midpoint handles (add) and vertex handles.
+    { id: 'vertex-edit-fill', type: 'fill', source: 'vertex-edit', filter: ['==', ['get', 'part'], 'shape'],
+      paint: { 'fill-color': DRAWN_SEL, 'fill-opacity': 0.12 } },
+    { id: 'vertex-edit-line', type: 'line', source: 'vertex-edit', filter: ['==', ['get', 'part'], 'shape'],
+      paint: { 'line-color': DRAWN_SEL, 'line-width': 2 } },
+    { id: 'vertex-edit-mid', type: 'circle', source: 'vertex-edit', filter: ['==', ['get', 'part'], 'mid'],
+      paint: { 'circle-radius': 4, 'circle-color': '#ffffff', 'circle-opacity': 0.7, 'circle-stroke-color': DRAWN_SEL, 'circle-stroke-width': 1.5 } },
+    { id: 'vertex-edit-vertex', type: 'circle', source: 'vertex-edit', filter: ['==', ['get', 'part'], 'vertex'],
+      paint: { 'circle-radius': selected(7, 5.5), 'circle-color': selected(DRAWN_SEL, '#ffffff'), 'circle-stroke-color': '#111111', 'circle-stroke-width': 1.5 } },
     { id: 'site-handles', type: 'circle', source: 'site-handles',
       paint: { 'circle-radius': ['match', ['get', 'kind'], 'corner', 6, 5], 'circle-color': '#ffffff',
                'circle-stroke-color': '#1f6fe5', 'circle-stroke-width': 2 } },

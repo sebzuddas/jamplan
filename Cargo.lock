@@ -208,6 +208,7 @@ dependencies = [
  "bp-adapt-sionna",
  "bp-geo",
  "bp-net",
+ "bp-opt",
  "bp-rf",
  "bp-store",
  "bp-terrain",
@@ -241,6 +242,17 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "bp-opt"
+version = "0.1.0"
+dependencies = [
+ "bp-geo",
+ "bp-rf",
+ "bp-terrain",
+ "rayon",
+ "serde",
 ]
 
 [[package]]

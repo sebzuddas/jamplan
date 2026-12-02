@@ -4,6 +4,7 @@
 mod features;
 mod import;
 mod layers;
+mod opt;
 mod rf;
 mod state;
 mod tiles;
@@ -157,6 +158,14 @@ fn main() {
             rf::delete_band,
             rf::set_layer_role,
             rf::keepout_zones,
+            rf::update_keepout,
+            rf::regenerate_keepout,
+            opt::optimise_placement,
+            opt::cancel_optimisation,
+            opt::list_runs,
+            opt::run_iterations,
+            opt::delete_run,
+            opt::save_layout_as_nodes,
             features::list_features,
             features::create_feature,
             features::update_feature,

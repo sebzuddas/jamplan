@@ -1,16 +1,21 @@
-# Development geodata store (ADR-0002). Data persists in the bp_pgdata volume.
+# Development store (ADR-0002, ADR-0008): PostgreSQL 17 with PostGIS and TimescaleDB.
+# Data persists in the bp_tsdata volume. The bundled per-user store replaces this later (STO-001).
 name: bulletproof
 services:
   postgis:
-    image: postgis/postgis:17-3.5
+    # timescaledb-ha ships PostGIS (3.7) and TimescaleDB in one image; pinned for reproducibility.
+    image: timescale/timescaledb-ha:pg17.12-ts2.32.1
     environment:
       POSTGRES_USER: bp
       POSTGRES_PASSWORD: bp
       POSTGRES_DB: bulletproof
     ports:
-      - "127.0.0.1:5432:5432"
+      # Host port 55432, not 5432, so a locally installed PostgreSQL never clashes. Override with
+      # BP_DB_PORT; the app and tests read the same variable (bp_store::database_url).
+      - "127.0.0.1:${BP_DB_PORT:-55432}:5432"
     volumes:
-      - bp_pgdata:/var/lib/postgresql/data
+      # This image keeps PGDATA under /home/postgres/pgdata/data (runs as uid 1000).
+      - bp_tsdata:/home/postgres/pgdata
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U bp -d bulletproof"]
       interval: 2s
@@ -42,4 +47,4 @@ services:
       start_period: 60s
       retries: 6
 volumes:
-  bp_pgdata:
+  bp_tsdata:

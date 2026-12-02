@@ -3,6 +3,7 @@
 //! so lengths and areas are true, not projected.
 
 use crate::Store;
+use crate::mission::GENERATED_KEEPOUT;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -19,6 +20,8 @@ pub struct UserFeature {
     pub length_m: Option<f64>,
     /// Area [m²], areas only.
     pub area_m2: Option<f64>,
+    /// The feature's keep-out zone was edited by hand (mission layers only).
+    pub keepout_edited: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,12 +50,13 @@ pub struct ImportReport {
     pub repaired: usize,
 }
 
-type Row = (String, String, String, String, String, Value, Option<f64>, Option<f64>);
+type Row = (String, String, String, String, String, Value, Option<f64>, Option<f64>, bool);
 
 const SELECT: &str = "SELECT id::text, layer_id::text, kind, name, ST_AsGeoJSON(geom, 9), properties,
         CASE WHEN kind = 'line' THEN ST_Length(geom::geography)
              WHEN kind = 'area' THEN ST_Perimeter(geom::geography) END,
-        CASE WHEN kind = 'area' THEN ST_Area(geom::geography) END
+        CASE WHEN kind = 'area' THEN ST_Area(geom::geography) END,
+        keepout_edited
     FROM user_feature";
 
 const LAYER_SELECT: &str = "SELECT l.id::text, l.name, l.kind, l.source, l.visible, l.opacity, l.sort,
@@ -65,8 +69,8 @@ fn layer_from((id, name, kind, source, visible, opacity, sort, feature_count, bu
     UserLayer { id, name, kind, source, visible, opacity, sort, feature_count, buffer_m }
 }
 
-fn from_row((id, layer_id, kind, name, geojson, properties, length_m, area_m2): Row) -> anyhow::Result<UserFeature> {
-    Ok(UserFeature { id, layer_id, kind, name, geometry: serde_json::from_str(&geojson)?, properties, length_m, area_m2 })
+fn from_row((id, layer_id, kind, name, geojson, properties, length_m, area_m2, keepout_edited): Row) -> anyhow::Result<UserFeature> {
+    Ok(UserFeature { id, layer_id, kind, name, geometry: serde_json::from_str(&geojson)?, properties, length_m, area_m2, keepout_edited })
 }
 
 /// Check a drawn GeoJSON geometry against the feature kind; reasons are user-facing.
@@ -295,6 +299,16 @@ impl Store {
         .await?
         .rows_affected();
         anyhow::ensure!(n == 1, "feature not updated (missing, or the new geometry is invalid)");
+        // A reshaped mission feature gets a new keep-out zone, unless the user edited the zone.
+        if geometry.is_some() {
+            sqlx::query(&format!(
+                "UPDATE user_feature f SET keepout = {GENERATED_KEEPOUT}
+                 FROM user_layer l WHERE l.id = f.layer_id AND f.id::text = $1 AND NOT f.keepout_edited"
+            ))
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
         if let Some(n) = name {
             sqlx::query("UPDATE user_layer l SET name = $2 FROM user_feature f WHERE f.layer_id = l.id AND f.id::text = $1 AND l.kind = 'drawn'")
                 .bind(id)

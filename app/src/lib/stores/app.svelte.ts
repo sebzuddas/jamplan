@@ -2,6 +2,14 @@ import type { BackendStatus, LayerSummary, LonLat, Project } from '../types'
 
 export type Tool = 'select' | 'point' | 'line' | 'area' | 'node'
 
+/** A polygon being reshaped with the vertex editor: a feature's area or its keep-out zone. */
+export interface EditTarget {
+  kind: 'area' | 'keepout'
+  featureId: string
+  /** Shown while editing, e.g. "AoI 1 keep-out". */
+  label: string
+}
+
 export type Selection =
   | { kind: 'none' }
   | { kind: 'drawn'; id: string }
@@ -43,4 +51,8 @@ export const app = $state({
   coverage: null as number | null,
   /** Last user-facing error from a map action, shown in the status bar. */
   notice: null as string | null,
+  /** The area being drawn with the area tool becomes a new area of interest. */
+  drawingAoi: false,
+  /** Polygon being reshaped with the vertex editor (2D, Select tool). */
+  editing: null as EditTarget | null,
 })

@@ -7,9 +7,11 @@ mod features;
 mod layers;
 mod mission;
 mod nodes;
-pub use mission::{Band, MissionFeature};
+pub use mission::{Band, KeepOut, MissionFeature};
 mod project;
+mod runs;
 pub use nodes::RfNode;
+pub use runs::{OptIteration, RunSummary};
 pub use features::{ImportReport, UserFeature, UserLayer};
 pub use layers::{DemSummary, ImageryScene, OsmCounts, SceneRef};
 pub use project::Project;
@@ -18,12 +20,17 @@ use anyhow::Context;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use std::time::Duration;
 
-/// Default URL of the development database started by `just db-up`.
-pub const DEFAULT_DATABASE_URL: &str = "postgres://bp:bp@127.0.0.1:5432/bulletproof";
+/// Host port of the development database started by `just db-up` (`docker/compose.yml`).
+/// Not 5432, so a locally installed PostgreSQL never clashes with it.
+pub const DEFAULT_DB_PORT: u16 = 55432;
 
-/// Database URL from `BP_DATABASE_URL`, falling back to the dev compose service.
+/// Database URL: `BP_DATABASE_URL` if set, otherwise the dev compose service on `BP_DB_PORT`
+/// (default [`DEFAULT_DB_PORT`]), the same variable compose publishes the port on.
 pub fn database_url() -> String {
-    std::env::var("BP_DATABASE_URL").unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_owned())
+    std::env::var("BP_DATABASE_URL").unwrap_or_else(|_| {
+        let port = std::env::var("BP_DB_PORT").unwrap_or_else(|_| DEFAULT_DB_PORT.to_string());
+        format!("postgres://bp:bp@127.0.0.1:{port}/bulletproof")
+    })
 }
 
 #[derive(Clone)]
@@ -162,12 +169,76 @@ mod tests {
         assert_eq!((r.imported, r.repaired, r.skipped.len(), r.layer.feature_count), (1, 1, 1, 1));
 
         // An important asset with a 100 m buffer keeps nodes out within 100 m, not beyond.
-        store.set_layer_role(&layer.id, "asset", 100.0).await.unwrap();
+        store.set_layer_role(&layer.id, "asset", 100.0, false).await.unwrap();
         let corner = bp_geo::LonLat { lon: -3.19 - 0.0010, lat: 55.95 }; // ~62 m west of the area
         let far = bp_geo::LonLat { lon: -3.19 - 0.0030, lat: 55.95 }; // ~188 m west
         assert!(store.keepout_violation(&p.id, corner).await.unwrap().is_some());
         assert!(store.keepout_violation(&p.id, far).await.unwrap().is_none());
 
+        sqlx::query("DELETE FROM project WHERE id::text = $1").bind(&p.id).execute(store.pool()).await.unwrap();
+    }
+
+    /// AoI keep-out zones: generated from the buffer, editable by hand, and only regenerated
+    /// over an edit when forced.
+    #[tokio::test]
+    async fn aoi_keepout() {
+        let Ok(store) = Store::connect(&database_url()).await else {
+            eprintln!("PostGIS not reachable; skipping");
+            return;
+        };
+        let c = bp_geo::LonLat { lon: -3.19, lat: 55.95 };
+        let p = store.create_project("_test_keepout", c, bp_geo::extent::square_bbox(c, 5.0), 5.0).await.unwrap();
+        let sq = |lon: f64, d: f64| serde_json::json!({"type": "Polygon", "coordinates": [[[lon, 55.95], [lon + d, 55.95], [lon + d, 55.95 + d], [lon, 55.95 + d], [lon, 55.95]]]});
+        // A point `m` metres west of the AoI's west edge.
+        let west = |m: f64| bp_geo::LonLat { lon: -3.19 - m / (111_320.0 * 55.95_f64.to_radians().cos()), lat: 55.9505 };
+        let blocked = |at| { let s = &store; let id = &p.id; async move { s.keepout_violation(id, at).await.unwrap().is_some() } };
+        let (layer, aoi) = store.create_feature(&p.id, "area", "AoI 1", &sq(-3.19, 0.001)).await.unwrap();
+
+        store.set_layer_role(&layer.id, "aoi", 0.0, false).await.unwrap();
+        assert!(store.keepout_zones(&p.id).await.unwrap().is_empty(), "buffer 0 gives no zone");
+
+        store.set_layer_role(&layer.id, "aoi", 100.0, false).await.unwrap();
+        assert_eq!(store.keepout_zones(&p.id).await.unwrap().len(), 1);
+        assert!(blocked(west(90.0)).await && !blocked(west(110.0)).await);
+
+        // A hand-edited zone replaces the generated one and survives reshaping the AoI.
+        store.update_keepout(&aoi.id, &sq(-3.20, 0.001)).await.unwrap();
+        store.update_feature(&aoi.id, None, Some(&sq(-3.19, 0.002)), None).await.unwrap();
+        assert!(store.keepout_zones(&p.id).await.unwrap()[0].edited);
+        assert!(!blocked(west(90.0)).await && blocked(bp_geo::LonLat { lon: -3.1995, lat: 55.9505 }).await);
+
+        // Changing the buffer over an edit needs `force`, which regenerates the zone.
+        assert!(store.set_layer_role(&layer.id, "aoi", 50.0, false).await.is_err());
+        store.set_layer_role(&layer.id, "aoi", 50.0, true).await.unwrap();
+        assert!(!store.keepout_zones(&p.id).await.unwrap()[0].edited);
+        assert!(blocked(west(40.0)).await && !blocked(west(60.0)).await);
+
+        sqlx::query("DELETE FROM project WHERE id::text = $1").bind(&p.id).execute(store.pool()).await.unwrap();
+    }
+
+    /// Runs: 100 iterations written to the hypertable come back in order (STO-004, STO-006).
+    #[tokio::test]
+    async fn run_round_trip() {
+        let Ok(store) = Store::connect(&database_url()).await else {
+            eprintln!("PostGIS not reachable; skipping");
+            return;
+        };
+        let c = bp_geo::LonLat { lon: -3.19, lat: 55.95 };
+        let p = store.create_project("_test_runs", c, bp_geo::extent::square_bbox(c, 5.0), 5.0).await.unwrap();
+        let e = store.create_experiment(&p.id, "placement", "test", &serde_json::json!({ "k": 3 })).await.unwrap();
+        let run = store.create_run(&e, 7).await.unwrap();
+        let its: Vec<OptIteration> = (0..100)
+            .map(|i| OptIteration { iter: i, best_fitness: i as f64 / 100.0, coverage: 0.5, nodes_on: 2, best_layout: serde_json::json!([{ "lon": -3.19, "lat": 55.95, "on": true }]) })
+            .collect();
+        for it in its.iter().rev() {
+            store.append_iteration(&run, it).await.unwrap(); // written out of order on purpose
+        }
+        assert_eq!(store.iterations(&run).await.unwrap(), its);
+        store.finish_run(&run, "done", Some(&serde_json::json!({ "ok": true })), None).await.unwrap();
+        let r = store.list_runs(&p.id).await.unwrap();
+        assert_eq!((r.len(), r[0].status.as_str(), r[0].iterations, r[0].seed), (1, "done", 100, 7));
+        store.delete_run(&run).await.unwrap();
+        assert!(store.list_runs(&p.id).await.unwrap().is_empty());
         sqlx::query("DELETE FROM project WHERE id::text = $1").bind(&p.id).execute(store.pool()).await.unwrap();
     }
 }

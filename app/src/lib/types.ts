@@ -39,6 +39,8 @@ export interface UserFeature {
   properties: Record<string, unknown>
   length_m: number | null
   area_m2: number | null
+  /** The keep-out zone of this (mission) feature was edited by hand. */
+  keepout_edited: boolean
 }
 
 export interface DemSummary { source: string; tiles: number; resolution_m: [number, number] | null; bounds: BBox | null }
@@ -136,3 +138,48 @@ export interface Preview { product: 'comms' | 'jamming'; bounds: BBox; above: nu
 export type Product = 'rss' | 'total' | 'sinr' | 'jamming'
 export interface AoiStats { layer_id: string; name: string; cells: number; above: number; above_minus10: number; above_plus10: number; min: number }
 export interface StoredBand { id: string; name: string; lo_mhz: number; hi_mhz: number }
+
+// ---- Placement optimisation (bp-opt): settings, results and recorded iterations
+export interface PsoSettings { swarm: number; iterations: number; w_max: number; w_min: number; c1: number; c2: number; v_max: number; seed: number }
+export interface OptSettings {
+  archetype: string
+  /** Index of the archetype radio whose coverage is optimised. */
+  radio: number
+  k: number
+  a1: number
+  a2: number
+  threshold_dbm: number
+  rx_height_m: number
+  points_per_side: number
+  pso: PsoSettings
+}
+export interface Site { lon: number; lat: number; on: boolean }
+export interface AreaScore { id: string; name: string; points: number; coverage: number; coverage_minus10: number; coverage_plus10: number }
+export interface OptScore { coverage: number; coverage_minus10: number; coverage_plus10: number; per_area: AreaScore[]; nodes_on: number; in_keepout: number }
+export interface OptResult {
+  best: Site[]
+  best_fitness: number
+  score: OptScore
+  iterations: number
+  points: number
+  timing_s: number
+  model_card: [string, string][]
+}
+export type RunStatus = 'running' | 'done' | 'cancelled' | 'failed'
+export interface RunSummary {
+  id: string
+  experiment_id: string
+  kind: string
+  name: string
+  settings: OptSettings
+  seed: number
+  status: RunStatus
+  /** Seconds since the Unix epoch. */
+  started_at: number
+  finished_at: number | null
+  result: OptResult | null
+  error: string | null
+  iterations: number
+}
+export interface OptIteration { iter: number; best_fitness: number; coverage: number; nodes_on: number; best_layout: Site[] }
+export interface OptProgress extends OptIteration { run: string; iterations: number }

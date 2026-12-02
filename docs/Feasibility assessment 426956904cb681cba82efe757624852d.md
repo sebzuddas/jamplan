@@ -1,6 +1,8 @@
 # Feasibility assessment
 
-**Version 2.0, 30 Nov 2026.** Depth: rough order of magnitude. Decision maker: Seb. Verdict Go was his call before this assessment; this page records why it holds and what would stop it. Supersedes v1.0 (28 Nov 2026). Companion pages: ConOps, System requirements, Logical decomposition and architecture.
+**Version 2.4, 1 Dec 2026** (v2.0 text follows, 30 Nov 2026). Depth: rough order of magnitude. Decision maker: Seb. Verdict Go was his call before this assessment; this page records why it holds and what would stop it. Supersedes v1.0 (28 Nov 2026). Companion pages: ConOps, System requirements, Logical decomposition and architecture.
+
+**What changed in v2.4 (1 Dec 2026, Seb).** Version aligned with the requirements and architecture. Technical direction tightened, verdict unchanged and not re-scored: native Rust propagation replaces Sionna RT as the baseline; no container runtime in any delivered path; Windows laptops with CPU and integrated GPU only; a bundled PostgreSQL, PostGIS and TimescaleDB store, shipped empty; headless runs in a worker pool, stored then visualised; multirotor and fixed-wing first with native flight models; JSBSim and Sionna RT kept in the requirements but deferred. New risks R24 to R31 and a kill criterion for the store bundle follow from these choices.
 
 **What changed in v2.0.** Scope widens from a one-day EW hackathon tool to a product: an offline RF and autonomy planner whose nodes both provide blue communications and jam red links (Seb, 30 Nov 2026). Disaster-relief communications planning joins EW defence as a mission family; every EW component is kept. The schedule moves from cut lines to five product phases. New technical content comes from a research chat of 30 Nov 2026; claims from it that were not re-checked are marked "chat, not re-checked". Sections 4 (options) and 9 (verdict) were not re-scored for the wider scope; see section 4.
 
@@ -12,7 +14,7 @@
 | Assessor | Hermes (with Seb) |
 | Programme | Standalone |
 | Origin | hackathon of 28 Nov 2026 (v1.0); continued as a product from 30 Nov 2026, planned by phases P1 to P5 (section 5.4) |
-| Stack | Rust core and orchestrator; MuJoCo as the default full-tier physics backend and 3D view; MuJoCo viewer plus egui panels; external engines (Gazebo, PX4 SITL, Sionna RT, ns-3) behind adapters from P4; Docker for development and CI; native offline install in the field |
+| Stack | (v2.4) Tauri desktop app over a Rust core and orchestrator; native Rust propagation (P.1812 or ITM), link model and multirotor and fixed-wing models; bundled PostgreSQL with PostGIS and TimescaleDB as the local store; worker-process pool for runs; CPU first with optional `wgpu` on integrated GPUs; JSBSim, MuJoCo, Gazebo, PX4 SITL, ns-3 and Sionna RT as deferred optional backends; Docker for development and CI only; native offline install, Windows first. (v2.0: MuJoCo as default backend and 3D view; external engines from P4.) |
 
 ## 1. Problem and opportunity
 
@@ -83,7 +85,9 @@ Criteria and weights were fixed before scoring: demo credibility 0.25, physics d
 - **v2.0 (chat, not re-checked).** MuJoCo is a physics engine; Gazebo Harmonic is a fuller robotics environment with sensors, plugins and ROS 2 integration; PX4 provides SITL and HITL with a real flight stack. Sionna RT is GPU-accelerated, differentiable ray tracing with reflection, diffraction and transmission. ns-3 models packets, routing, congestion and protocols. None is Rust-native; each runs out of process behind an adapter. GeoRust provides geometry, spatial indexing and bindings to GDAL, PROJ and GEOS.
 - **v2.0 hardest parts.** (1) Synchronising engines that run at very different rates; answered by one clock and a multi-rate discrete-event scheduler. (2) RF cost at high fidelity; answered by fidelity modes, caching and coarse-to-fine evaluation (screen 500 layouts cheaply, ray-trace the best 10). (3) Model accuracy; answered by calibration against measured data and a validation record per model. Simulation fidelity is not visual realism.
 
-**5.2 Operational.** Field laptop, CPU only for Planning and Operational modes, GPU optional, offline from a packaged project, no Docker at runtime.
+- **v2.4 technical points (not re-checked).** (1) Bundling PostgreSQL with PostGIS and TimescaleDB is the largest packaging task. Windows is the easier target: official Windows builds exist for TimescaleDB and PostGIS, to be confirmed in ADR-0008. (2) TimescaleDB's compression and continuous aggregates are under the Timescale License rather than Apache 2.0; bundling inside an application is believed to be allowed, offering a hosted database service is not; confirm before relying on those features. (3) JSBSim is LGPL-2.1, so link dynamically. Its multirotor record is thinner than its fixed-wing record. (4) `wgpu` reaches Intel and AMD integrated graphics through DirectX 12 on Windows and Vulkan on Linux; the integrated GPU is shared with the 3D view. (5) Full traces grow fast: for example 50 entities at 10 Hz for 600 s is 300,000 rows per run, and 1,000 samples x 30 trials is about 9 billion rows, so recording levels (STO-005) and compression matter.
+
+**5.2 Operational.** Field laptop (v2.4: Windows first, performant business laptop, CPU and integrated GPU only), every mode on the CPU, offline from a packaged project, no Docker or other container runtime, no administrator rights.
 **5.3 Cost.** Near zero in cash. His time is the cost. Commercial tools (HTZ, Wireless InSite) are references, not dependencies.
 **5.4 Schedule.** Five product phases, each closed by an acceptance scenario (architecture section 10): P1 geospatial planning and placement; P2 dynamic simulation; P3 optimisation and scenario comparison; P4 engineering and evaluation platform; P5 field deployment. The v1.0 gates map onto them. Durations are not estimated. Do not build all engines at once; build around one complete use case (DRM-0900) and add engines once the simulation contract is stable.
 **5.5 Resource.** Hours unknown. Reviewers are the gap: EW and drone behaviour (as v1.0), plus RF propagation and link modelling, and measured RF and vehicle data for calibration (open item M1). Until then results are labelled indicative.
@@ -110,7 +114,7 @@ Build is expected to be mostly agent-written (his stated approach). The offload 
 | R10 | Player location data identifies a home (stretch) | M | H | opt-in, coarsened location, resettable ID, deletion |
 | R11 | Retail layer swallows the project (stretch) | H | M | keep S or F; hooks only; demand test first |
 | R12 | Valve rejects on content grounds (stretch) | L | H | read Valve rules before the retail build |
-| R13 | Docker cannot show the viewer on macOS or Windows | M | M | native build path; container for development and headless only (T2 revised) |
+| R13 | Docker cannot show the viewer on macOS or Windows | M | M | closed in v2.4: no container in any delivered path (D16) |
 | R17 | Engine synchronisation errors (rates, ordering) give wrong or non-repeatable results | M | H | one clock, multi-rate discrete-event scheduler, deterministic ordering, V-21 |
 | R18 | High-fidelity RF too slow for planning on field hardware | H | M | fidelity modes, caching by inputs, coarse-to-fine, GPU optional only |
 | R19 | Integration complexity: autonomy teams use different stacks | H | M | stable adapter interfaces at three integration levels; ROS 2 and MAVLink first |
@@ -118,6 +122,14 @@ Build is expected to be mostly agent-written (his stated approach). The offload 
 | R21 | Backends disagree (MuJoCo vs Gazebo vs PX4) and results depend on the backend | M | M | calibration status per registry entry; report backend in every record |
 | R22 | Fratricide modelled wrongly, so combined layouts look better than they are | M | H | V-18 oracle; blue receivers are first-class; report it in every metric set |
 | R23 | Relief teams act on indicative results | L | H | banner, model card, fidelity mode and validation status on every output |
+| R24 | Bundled PostgreSQL, PostGIS and TimescaleDB is hard to build, ship or start on Windows or Linux (v2.4) | M | H | spike in P1 on both OSes; per-user process, no service; DuckDB with GeoParquet recorded as the fallback (ADR-0008) |
+| R25 | Managed corporate Windows blocks the local database or worker processes (antivirus, firewall, application control) (v2.4) | M | H | loopback only, signed binaries, no admin rights; test on a managed laptop early (V-36) |
+| R26 | Full traces fill the disk or slow queries (v2.4) | M | M | recording levels (STO-005), compression, deletion, storage report (STO-008) |
+| R27 | Native Rust propagation is not realistic enough, and realism is the core value (v2.4) | M | H | P.1812 or ITM with oracle tests; RF-022 calibration; Sionna RT as a future reference |
+| R28 | Laptops throttle on heat or battery during long batches, so benchmarks and run times mislead (v2.4) | H | M | benchmarks on mains in best-performance mode, throttling recorded (NFR-009); CPU budget (SIM-018) |
+| R29 | Integrated GPU compute disagrees with the CPU or starves the 3D view (v2.4) | M | M | CPU is the reference; tolerance test (V-41); GPU off in batch by default |
+| R30 | Native flight models too simple for credible link behaviour in manoeuvres (v2.4) | M | M | attitude from the native models drives antenna gain; JSBSim at Engineering fidelity later; state limits on the model card |
+| R31 | Receiving RF software misreads heights or units in the placement export (v2.4) | M | M | ellipsoidal Z plus explicit AGL and AMSL properties; unit-suffixed property names; test against the named tool once chosen (X1) |
 | Fact behind R8: fibre-optic FPV drones have no radio link to jam ([Atlantic Council](https://www.atlanticcouncil.org/blogs/ukrainealert/fiber-optics-drones-have-emerged-as-critical-kit-for-both-russia-and-ukraine/), [TWZ](https://www.twz.com/news-features/inside-ukraines-fiber-optic-drone-war)). |  |  |  |  |
 
 ## 8. Kill criteria
@@ -127,6 +139,7 @@ Build is expected to be mostly agent-written (his stated approach). The offload 
 - Re-scope P2 if the RF-to-autonomy loop (blue link loss changing vehicle behaviour, DRM-0900) cannot be shown with native models before external engines are added.
 - Re-scope P4 if no external engine can be connected through the simulation contract without core changes; the contract is then wrong.
 - Stop adding engines if Planning mode on a field laptop cannot screen a layout fast enough for the optimiser (threshold set at the first benchmark, NFR-003).
+- (v2.4) If the bundled PostgreSQL with PostGIS and TimescaleDB cannot be installed and started without administrator rights on Windows by the end of P1, revisit ADR-0008 (fallback: DuckDB with GeoParquet).
 - (v1.0, retired) organiser rules and G1 deadline.
 
 ## 9. Verdict
@@ -153,4 +166,4 @@ New risks. R14: learned attack policies encode how to defeat defences (mitigatio
 
 ## 12. Evidence
 
-v1.0 links were fetched on 28 Nov 2026. v2.0 additions come from a research chat of 30 Nov 2026 and were not re-fetched; they are marked where used. Matrix scores are judgement. Worked J/S examples are on the requirements page. Status: v2.0, 30 Nov 2026.
+v1.0 links were fetched on 28 Nov 2026. v2.0 additions come from a research chat of 30 Nov 2026 and were not re-fetched; they are marked where used. v2.4 additions come from the session of 1 Dec 2026 and were not re-fetched. Matrix scores are judgement. Worked J/S examples are on the requirements page. Status: v2.4, 1 Dec 2026.
