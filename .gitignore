@@ -4,3 +4,4 @@ node_modules/
 /crates/bp-app/gen
 .env
 /docs/plans/
+.DS_Store
