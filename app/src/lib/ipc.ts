@@ -50,6 +50,8 @@ export const createNode = (project: string, archetype: string, lon: number, lat:
   invoke<RfNode>('create_node', { project, archetype, lon, lat })
 export const updateNode = (id: string, patch: { name?: string; spec?: NodeSpec }) => invoke<RfNode>('update_node', { id, ...patch })
 export const moveNode = (id: string, lon: number, lat: number) => invoke<RfNode>('move_node', { id, lon, lat })
+/** Height of the OSM building under a point [m] (9 m when untagged), or null off buildings. */
+export const buildingHeightAt = (project: string, lon: number, lat: number) => invoke<number | null>('building_height_at', { project, lon, lat })
 export const deleteNode = (id: string) => invoke<void>('delete_node', { id })
 export const engineStatus = () => invoke<EngineHealth>('engine_status')
 export const computeCoverage = (project: string, settings: CoverageSettings) =>
@@ -73,12 +75,37 @@ export const regenerateKeepout = (id: string) => invoke<void>('regenerate_keepou
 export const keepoutZones = (project: string) => invoke<import('geojson').FeatureCollection>('keepout_zones', { project })
 
 // ---- Placement optimisation
-import type { OptIteration, OptProgress, OptSettings, RunSummary } from './types'
+import type { LayoutScore, OptIteration, OptProgress, OptSettings, RunSummary, Site } from './types'
 export const optimisePlacement = (project: string, settings: OptSettings) => invoke<RunSummary>('optimise_placement', { project, settings })
 export const cancelOptimisation = () => invoke<void>('cancel_optimisation')
 export const listRuns = (project: string) => invoke<RunSummary[]>('list_runs', { project })
 export const runIterations = (run: string) => invoke<OptIteration[]>('run_iterations', { run })
 export const deleteRun = (run: string) => invoke<void>('delete_run', { run })
-/** Creates RF nodes at the run's switched-on sites (all or none); returns how many. */
-export const saveLayoutAsNodes = (project: string, run: string) => invoke<number>('save_layout_as_nodes', { project, run })
+/** Creates RF nodes at the run's switched-on sites, or at `layout`'s when edited by hand (all or none); returns how many. */
+export const saveLayoutAsNodes = (project: string, run: string, layout: Site[] | null = null) =>
+  invoke<number>('save_layout_as_nodes', { project, run, layout })
+/** Scores a hand-edited layout with the run's settings; nothing is stored. */
+export const scoreLayout = (project: string, run: string, layout: Site[]) => invoke<LayoutScore>('score_layout', { project, run, layout })
 export const onOptProgress = (cb: (p: OptProgress) => void) => listen<OptProgress>('opt_progress', (e) => cb(e.payload))
+
+// ---- Drone-wave simulation
+import type { DroneProfile, SimProgress, SimRun, SimSettings, SimTrace } from './types'
+export const simulate = (project: string, settings: SimSettings) => invoke<SimRun>('simulate', { project, settings })
+export const cancelSimulation = () => invoke<void>('cancel_simulation')
+export const listSimRuns = (project: string) => invoke<SimRun[]>('list_sim_runs', { project })
+export const simTrace = (run: string, trial: number) => invoke<SimTrace>('sim_trace', { run, trial })
+export const droneProfiles = () => invoke<DroneProfile[]>('drone_profiles')
+export const onSimProgress = (cb: (p: SimProgress) => void) => listen<SimProgress>('sim_progress', (e) => cb(e.payload))
+
+// ---- Scenario documents (SCN-009, INT-007 to INT-014)
+import type { ScenarioImport, Site as OptSite } from './types'
+/** The project as a scenario document (GeoJSON text); nodes alone with `placementOnly`. */
+export const exportScenario = (project: string, placementOnly: boolean, simulation: SimSettings | null) =>
+  invoke<string>('export_scenario', { project, placementOnly, simulation, optimiser: null })
+/** An optimised layout (edited or not) as a placement document. */
+export const exportLayout = (project: string, run: string, layout: OptSite[] | null) => invoke<string>('export_layout', { project, run, layout })
+export const importScenario = (project: string, text: string, replace: boolean) => invoke<ScenarioImport>('import_scenario', { project, text, replace })
+/** Save text into Downloads; returns the path written. */
+/** The simulation settings of a scenario document, validated, without importing anything else. */
+export const scenarioSettings = (text: string) => invoke<SimSettings>('scenario_settings', { text })
+export const saveDownload = (filename: string, text: string) => invoke<string>('save_download', { filename, text })

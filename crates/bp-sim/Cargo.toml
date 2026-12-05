@@ -1,0 +1,16 @@
+[package]
+name = "bp-sim"
+description = "Drone-wave simulation with jamming (THR, VEH-007/008, RF-002 to RF-006, RF-027 to RF-029, SIM-004). Pure: no I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+schemars.workspace = true
+bp-geo.workspace = true
+bp-terrain.workspace = true
+bp-rf.workspace = true
+bp-world.workspace = true
+rayon.workspace = true
+serde.workspace = true

@@ -1,10 +1,12 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod doc;
 mod features;
 mod import;
 mod layers;
 mod opt;
+mod sim;
 mod rf;
 mod state;
 mod tiles;
@@ -148,6 +150,7 @@ fn main() {
             rf::create_node,
             rf::update_node,
             rf::move_node,
+            rf::building_height_at,
             rf::delete_node,
             rf::engine_status,
             rf::compute_coverage,
@@ -166,6 +169,17 @@ fn main() {
             opt::run_iterations,
             opt::delete_run,
             opt::save_layout_as_nodes,
+            opt::score_layout,
+            sim::simulate,
+            doc::export_scenario,
+            doc::export_layout,
+            doc::import_scenario,
+            doc::save_download,
+            doc::scenario_settings,
+            sim::cancel_simulation,
+            sim::list_sim_runs,
+            sim::sim_trace,
+            sim::drone_profiles,
             features::list_features,
             features::create_feature,
             features::update_feature,

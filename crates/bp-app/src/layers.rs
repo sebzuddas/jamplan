@@ -134,11 +134,45 @@ async fn load_dem(app: &AppHandle, state: &AppState, p: &Project) -> Result<Stri
     store.replace_dem(&p.id, clip, &got).await.map_err(err)?;
     store.set_layer_extent(&p.id, "dem", clip).await.map_err(err)?;
     state.forget_dem().await;
+    // The geoid comes with the terrain: GLO-30 heights are above EGM2008 (A37, INT-012).
+    emit(app, &p.id, "dem", "loading", "geoid (EGM2008)", total, total);
+    load_geoid(state, &p.id, clip, |m| emit(app, &p.id, "dem", "loading", m, total, total)).await?;
     let res = store.dem_summary(&p.id).await.map_err(err)?.and_then(|s| s.resolution_m);
     Ok(match res {
         Some((dx, dy)) => format!("GLO-30, {dx:.0} m × {dy:.0} m cells"),
         None => "no land in extent (sea level assumed)".into(),
     })
+}
+
+/// Give the project a geoid raster if it has none: projects whose terrain was loaded before
+/// ADR-0015 have the DEM but no geoid, and exports need it (INT-012). Clipped to the DEM's extent.
+pub(crate) async fn ensure_geoid(state: &AppState, project: &str) -> Result<(), String> {
+    let store = state.store().await?;
+    if store.has_geoid(project).await.map_err(err)? {
+        return Ok(());
+    }
+    let clip = store.layer_extents(project).await.map_err(err)?.get("dem").copied().ok_or("the terrain (DEM) is not loaded yet")?;
+    tracing::info!("project {project} has no geoid raster; clipping EGM2008 now");
+    load_geoid(state, project, clip, |m| tracing::info!("{m}")).await
+}
+
+/// Clip the EGM2008 grid into the project, downloading it first if it is not cached (ADR-0015).
+pub(crate) async fn load_geoid(state: &AppState, project: &str, clip: bp_geo::BBox, progress: impl Fn(String)) -> Result<(), String> {
+    let store = state.store().await?;
+    let url = sources::egm2008_url();
+    let grid = match store.get_source_file(&url).await.map_err(err)? {
+        Some(b) => b,
+        None => {
+            if state.net.is_offline() {
+                return Err("the EGM2008 geoid grid is not cached and the app is offline".into());
+            }
+            progress("downloading the EGM2008 geoid grid (~80 MB, once)".into());
+            let b = state.net.get_bytes(&url).await.map_err(err)?;
+            store.put_source_file(&url, &b).await.map_err(err)?;
+            b
+        }
+    };
+    store.replace_geoid(project, clip, &grid).await.map_err(err)
 }
 
 /// OSM for the site. When the site grew and `full` is not asked for, only the added strips are

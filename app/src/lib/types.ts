@@ -19,7 +19,7 @@ export type FeatureKind = 'point' | 'line' | 'area'
 export interface UserLayer {
   id: string
   name: string
-  kind: 'drawn' | 'imported' | 'aoi' | 'asset'
+  kind: 'drawn' | 'imported' | 'aoi' | 'asset' | 'launch'
   source: string | null
   visible: boolean
   opacity: number
@@ -81,8 +81,11 @@ export interface Radio {
 }
 export interface NodeSpec {
   platform: 'mast' | 'vehicle' | 'airborne'
+  /** Mast: radio height above the platform's base (ground or roof) [m]; at most max_height_m. */
   height_agl_m: number
   max_height_m: number
+  /** Structure the node stands on, such as a roof [m]; 0 on the ground. Antenna = mount + mast. */
+  mount_m: number
   power_budget_w: number
   overhead_w: number
   radios: Radio[]
@@ -152,7 +155,21 @@ export interface OptSettings {
   rx_height_m: number
   points_per_side: number
   pso: PsoSettings
+  siting: SitingSettings
 }
+/** How sites are judged beyond coverage (OPT-020). */
+export interface SitingSettings {
+  /** Weight a3 of power near the sites. */
+  power_weight: number
+  /** Weight a4 of trees at the sites. */
+  tree_penalty: number
+  /** Power credit falls to 0 this far from a power feature [m]. */
+  reach_m: number
+  /** A node on a building stands on its roof. */
+  use_roofs: boolean
+}
+/** What a site offers: roof height [m], power credit and tree cover in [0, 1]. */
+export interface SiteInfo { roof_m: number; power: number; trees: number }
 export interface Site { lon: number; lat: number; on: boolean }
 export interface AreaScore { id: string; name: string; points: number; coverage: number; coverage_minus10: number; coverage_plus10: number }
 export interface OptScore { coverage: number; coverage_minus10: number; coverage_plus10: number; per_area: AreaScore[]; nodes_on: number; in_keepout: number }
@@ -160,26 +177,172 @@ export interface OptResult {
   best: Site[]
   best_fitness: number
   score: OptScore
+  /** Per site of `best` (older runs have none). */
+  sites?: SiteInfo[]
   iterations: number
   points: number
   timing_s: number
   model_card: [string, string][]
 }
 export type RunStatus = 'running' | 'done' | 'cancelled' | 'failed'
-export interface RunSummary {
+/** A stored run: an optimisation by default, or a simulation (`SimRun`). */
+/** A layout scored as a run scores its best (a hand-edited layout). */
+export interface LayoutScore { fitness: number; score: OptScore; sites: SiteInfo[] }
+export interface RunSummary<S = OptSettings, R = OptResult> {
   id: string
   experiment_id: string
   kind: string
   name: string
-  settings: OptSettings
+  settings: S
   seed: number
   status: RunStatus
   /** Seconds since the Unix epoch. */
   started_at: number
   finished_at: number | null
-  result: OptResult | null
+  result: R | null
   error: string | null
   iterations: number
 }
 export interface OptIteration { iter: number; best_fitness: number; coverage: number; nodes_on: number; best_layout: Site[] }
 export interface OptProgress extends OptIteration { run: string; iterations: number }
+
+// ---- Drone-wave simulation (bp-sim)
+export interface SimGroup { profile: string; count: number }
+export interface SimWave {
+  groups: SimGroup[]
+  /** Where the drones start: threat directions (from outside the site) or marked launch sites. */
+  origin: 'directions' | 'sites'
+  /** Launch sites (layer names) this wave uses; empty means all of them. */
+  sites: string[]
+  /** Random launch offset around a site [m]. */
+  site_jitter_m: number
+  start_s: number
+  spacing_s: number
+  /** Threat direction from the asset, degrees clockwise from north. */
+  bearing_deg: number
+  spread_deg: number
+  bearings: number
+  jitter_deg: number
+  distance_m: number
+  altitude_agl_m: number | null
+  speed_m_s: number | null
+}
+export interface Scenario {
+  waves: SimWave[]
+  standoff_m: number
+  wind_m_s: number
+  wind_from_deg: number
+  duration_s: number
+  physics_hz: number
+  rf_hz: number
+  operator_agl_m: number
+}
+export interface SimSettings { scenario: Scenario; trials: number; seed: number; record_trials: number }
+export type Autonomy = 'A0' | 'A1' | 'A2' | 'A3' | 'A4' | 'A5'
+export type LinkRole = 'command' | 'video' | 'gnss'
+export interface DroneLinkSpec {
+  role: LinkRole
+  freq_mhz: number
+  bandwidth_mhz: number
+  failsafe_s: number
+  response: string
+  model: { type: 'analog' | 'digital'; [k: string]: unknown }
+}
+export interface DroneProfile {
+  id: string
+  name: string
+  autonomy: Autonomy
+  airframe: { class: 'multirotor' | 'fixed_wing'; [k: string]: unknown }
+  cruise_agl_m: number
+  endurance_s: number
+  drift_m_s: number
+  links: DroneLinkSpec[]
+  /** Reactive routing: weave, and detour on sensed jamming (none when `avoid` is null). */
+  nav: DroneNav
+}
+export interface DroneNav {
+  weave_m: number
+  waypoints: number
+  avoid: { detect_jn_db: number; memory_m: number; detour_deg: number; probe_s: number } | null
+}
+export type SimOutcome = 'leaked' | 'crashed' | 'landed' | 'returned' | 'exhausted' | 'airborne' | 'not_launched'
+export type SimMode = 'pending' | 'flying' | 'autonomous' | 'hover' | 'returning' | 'landing' | 'leaked' | 'crashed' | 'landed' | 'returned' | 'exhausted'
+export interface ProfileStats {
+  profile: string
+  autonomy: Autonomy
+  immune: boolean
+  drones: number
+  leaked: number
+  neutralised: number
+  by_jamming: number
+  by_range: number
+  held_off: number
+  not_launched: number
+}
+export interface SimSummary {
+  trials: number
+  protected: number
+  p_protect: number
+  ci95: [number, number]
+  protected_all: number
+  p_protect_all: number
+  ci95_all: [number, number]
+  mean_leaked: number
+  mean_residual: number
+  by_profile: ProfileStats[]
+  outcomes: [SimOutcome, number][]
+}
+export interface DroneResult {
+  drone: number
+  profile: string
+  autonomy: Autonomy
+  immune: boolean
+  outcome: SimOutcome
+  cause: 'jamming' | 'range' | null
+  t_end_s: number
+  launch_s: number
+  launch: { lon: number; lat: number }
+  aim: { lon: number; lat: number }
+}
+export interface SimTrialResult { index: number; seed: string; recorded: boolean; leaked: number; residual: number; neutralised: number; drones: DroneResult[] | null }
+export interface SimResult {
+  summary: SimSummary
+  trials: SimTrialResult[]
+  target_kind: 'asset' | 'aoi'
+  targets: string[]
+  launch_sites?: string[]
+  jam_radios: number
+  nodes: number
+  duration_s: number
+  timing_s: number
+  model_card: [string, string][]
+}
+export type SimRun = RunSummary<SimSettings, SimResult>
+export interface SimLinkSample { role: LinkRole; q: number; js_db: number; sinr_db: number; up: boolean }
+export interface SimSample {
+  trial: number
+  drone: number
+  t_ms: number
+  lon: number
+  lat: number
+  alt_m: number
+  heading_deg: number
+  speed_m_s: number
+  mode: SimMode
+  inertial: boolean
+  links: SimLinkSample[]
+}
+export interface SimEvent { trial: number; t_ms: number; drone: number; kind: string; detail: string }
+export interface SimTrace { samples: SimSample[]; events: SimEvent[] }
+export interface SimProgress { run: string; done: number; trials: number }
+
+/** What a scenario import created (bp_exp::doc::Imported). */
+export interface ScenarioImport {
+  nodes: number
+  areas: number
+  launch_sites: number
+  layers: number
+  simulation: SimSettings | null
+  optimiser: unknown
+  notes: string[]
+}

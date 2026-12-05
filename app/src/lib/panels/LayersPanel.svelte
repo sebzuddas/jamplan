@@ -49,7 +49,7 @@
           <ul class="layers">
             {#if g.dynamic && g.children.length === 0}
               <li class="placeholder">{({ drawn: 'Draw with Point, Line or Area', imported: 'Use Import… to add a file',
-                aoi: 'Use + Add AoI (bottom left of the map), or select a drawn area → Properties → Role: area of interest', asset: 'Select a drawn feature → Properties → Role: important asset' })[g.dynamic]}</li>
+                aoi: 'Use + Add AoI (bottom left of the map), or select a drawn area → Properties → Role: area of interest', asset: 'Select a drawn feature → Properties → Role: important asset', launch: 'Use + Launch site in the Simulate panel, or select a drawn point → Properties → Role: drone launch site' })[g.dynamic]}</li>
             {/if}
             {#each g.children as l, i (l.id)}
               <li class:selected={selectedId === l.id} class={l.status}>

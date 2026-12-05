@@ -7,9 +7,11 @@
 
 mod problem;
 mod pso;
+mod siting;
 
 pub use problem::{Area, AreaInfo, AreaScore, Polygon, Problem, Radio, Score, Spec, polygon_contains};
 pub use pso::Pso;
+pub use siting::{Geom, PowerSource, SiteInfo, Siting, power_credit, tree_weight};
 
 use bp_geo::{BBox, LonLat};
 use serde::{Deserialize, Serialize};
@@ -57,16 +59,25 @@ pub trait Optimiser {
     fn optimise(&self, objective: &dyn Objective, progress: &mut dyn FnMut(&Progress) -> bool) -> Outcome;
 }
 
-/// Fitness subtracted per switched-on node inside a keep-out zone. Any feasible layout scores
-/// in [0, a1 + a2] ⊆ [0, 2], so one violation puts a layout below every feasible one.
-pub const KEEPOUT_PENALTY: f64 = 2.0;
-
-/// OPT-015: f = a1·f1 + a2·f2, with f1 the coverage (OPT-016) and f2 = (K − M)/K for M nodes on.
-/// Switched-on nodes inside keep-out zones are penalised.
+/// OPT-015 and OPT-020: f = a1·f1 + a2·f2 + a3·f3 − a4·f4, with f1 the coverage (OPT-016),
+/// f2 = (K − M)/K for M nodes on, f3 the mean power credit and f4 the mean tree cover of the
+/// switched-on nodes. Each switched-on node inside a keep-out zone costs a1 + a2 + a3 + a4 + 1,
+/// so one violation puts a layout below every feasible one.
 pub struct WeightedCoverage<'a> {
     pub problem: Problem<'a>,
     pub a1: f64,
     pub a2: f64,
+    /// Reward for power at the sites.
+    pub a3: f64,
+    /// Penalty for trees at the sites.
+    pub a4: f64,
+}
+
+impl WeightedCoverage<'_> {
+    /// Fitness lost per switched-on node in a keep-out zone.
+    pub fn keepout_penalty(&self) -> f64 {
+        self.a1 + self.a2 + self.a3 + self.a4 + 1.0
+    }
 }
 
 impl Objective for WeightedCoverage<'_> {
@@ -79,8 +90,17 @@ impl Objective for WeightedCoverage<'_> {
     fn fitness(&self, layout: &[Site]) -> f64 {
         let k = self.k() as f64;
         let on: Vec<&Site> = layout.iter().filter(|s| s.on).collect();
-        let violations = on.iter().filter(|s| self.problem.in_keepout(LonLat { lon: s.lon, lat: s.lat })).count();
-        self.a1 * self.problem.coverage(layout) + self.a2 * (k - on.len() as f64) / k - KEEPOUT_PENALTY * violations as f64
+        let at = |s: &&Site| LonLat { lon: s.lon, lat: s.lat };
+        let violations = on.iter().filter(|s| self.problem.in_keepout(at(s))).count();
+        let (mut power, mut trees) = (0.0, 0.0);
+        for s in &on {
+            let info = self.problem.site(at(s));
+            power += info.power;
+            trees += info.trees;
+        }
+        let m = (on.len() as f64).max(1.0);
+        self.a1 * self.problem.coverage(layout) + self.a2 * (k - on.len() as f64) / k + self.a3 * power / m - self.a4 * trees / m
+            - self.keepout_penalty() * violations as f64
     }
 }
 
@@ -122,6 +142,7 @@ mod tests {
             threshold_dbm: RADIO.eirp_dbm - loss,
             k,
             points_per_side: points,
+            siting: Siting::default(),
         }
     }
     fn at_centre(on: bool) -> Vec<Site> {
@@ -148,7 +169,7 @@ mod tests {
         let dem = Dem::default();
         let mut sp = spec(&dem, 1000.0, 2000.0, 1600.0, 1, 10);
         sp.keepouts = vec![square(100.0)];
-        let obj = WeightedCoverage { problem: Problem::new(Surface::terrain(&dem), sp).unwrap(), a1: 0.9, a2: 0.1 };
+        let obj = WeightedCoverage { problem: Problem::new(Surface::terrain(&dem), sp).unwrap(), a1: 0.9, a2: 0.1, a3: 0.0, a4: 0.0 };
         assert!(obj.fitness(&at_centre(true)) < obj.fitness(&at_centre(false)));
         assert_eq!(obj.problem.evaluate(&at_centre(true)).in_keepout, 1);
     }
@@ -165,17 +186,42 @@ mod tests {
         // The node reaches 1.2 km: past the sides (1 km) but not the corners (1.41 km).
         let p = Problem::new(Surface::terrain(&dem), spec(&dem, 1000.0, 2000.0, 1200.0, 1, 20)).unwrap();
         let (sx, sy) = p.areas()[0].spacing_m;
-        let out = pso.optimise(&WeightedCoverage { problem: p, a1: 1.0, a2: 0.0 }, &mut quiet);
+        let out = pso.optimise(&WeightedCoverage { problem: p, a1: 1.0, a2: 0.0, a3: 0.0, a4: 0.0 }, &mut quiet);
         let b = out.best[0];
         assert!(b.on);
         let d = dist_m(LonLat { lon: b.lon, lat: b.lat });
         assert!(d <= sx.max(sy), "best node {d:.0} m from the centre, spacing {sx:.0} m");
 
         // The node reaches 1.6 km: one node near the centre covers the whole area.
-        let obj = WeightedCoverage { problem: Problem::new(Surface::terrain(&dem), spec(&dem, 1000.0, 1500.0, 1600.0, 3, 20)).unwrap(), a1: 0.9, a2: 0.1 };
+        let obj = WeightedCoverage { problem: Problem::new(Surface::terrain(&dem), spec(&dem, 1000.0, 1500.0, 1600.0, 3, 20)).unwrap(), a1: 0.9, a2: 0.1, a3: 0.0, a4: 0.0 };
         let out = pso.optimise(&obj, &mut quiet);
         let s = obj.problem.evaluate(&out.best);
         assert_eq!((s.nodes_on, s.coverage), (1, 1.0), "{s:?}");
         assert_eq!(pso.optimise(&obj, &mut quiet), out, "same seed, different result");
+    }
+
+    /// OPT-020: power at a site is rewarded and trees are penalised; a node on a roof stands on it
+    /// and covers more.
+    #[test]
+    fn siting_power_trees_and_roofs() {
+        let dem = Dem::default();
+        let mut sp = spec(&dem, 1000.0, 2000.0, 900.0, 1, 20);
+        let plain = Problem::new(Surface::terrain(&dem), sp.clone()).unwrap();
+        sp.siting.power = vec![PowerSource { geom: Geom::Point(offset(0.0, 0.0)), credit: power_credit("substation") }];
+        sp.siting.trees = vec![(square(50.0), tree_weight("wood"))];
+        sp.siting.roofs = vec![(square(20.0), 30.0)];
+        let sited = Problem::new(Surface::terrain(&dem), sp).unwrap();
+
+        let info = sited.site(C);
+        assert_eq!((info.roof_m, info.power, info.trees), (30.0, 1.0, 1.0));
+        assert_eq!(sited.site(offset(0.0, 400.0)), SiteInfo::default(), "beyond the power reach, off the roof and out of the trees");
+        let half = sited.site(offset(165.0, 0.0)).power;
+        assert!((half - 0.5).abs() < 0.05, "credit halves between 30 and 300 m: {half}");
+
+        assert!(sited.coverage(&at_centre(true)) > plain.coverage(&at_centre(true)), "the roof raises the antenna");
+        let f = |problem, a3, a4| WeightedCoverage { problem, a1: 0.0, a2: 0.0, a3, a4 }.fitness(&at_centre(true));
+        let p = || Problem::new(Surface::terrain(&dem), sited.spec().clone()).unwrap();
+        assert_eq!(f(p(), 0.2, 0.0), 0.2, "power rewarded");
+        assert_eq!(f(p(), 0.0, 0.3), -0.3, "trees penalised");
     }
 }

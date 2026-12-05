@@ -13,14 +13,14 @@ pub const FREQ_MAX_MHZ: f64 = 6000.0;
 /// Radio cap per node (T11 proposal).
 pub const MAX_RADIOS: usize = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Function {
     Comms,
     Jam,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Pattern {
     Omni,
@@ -28,7 +28,7 @@ pub enum Pattern {
     Sector { beamwidth_deg: f64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Strategy {
     Spot,
@@ -39,7 +39,7 @@ pub enum Strategy {
 
 /// The link class an antenna provides or denies. A planning label only: it does not change the
 /// physics, which depend on band, power, gain and strategy (JAM-010).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     ProvideC2,
@@ -74,7 +74,7 @@ pub struct Radio {
     pub required_sinr_db: Option<f64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum PlatformKind {
     Mast,
@@ -85,10 +85,15 @@ pub enum PlatformKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub platform: PlatformKind,
-    /// Radio height above ground [m].
+    /// Radio height above the platform's base [m]: the mast. The base is the ground, or the top
+    /// of the structure the node stands on (`mount_m`).
     pub height_agl_m: f64,
-    /// Highest the platform can carry its radios [m] (JAM-014).
+    /// Highest the platform can carry its radios [m] (JAM-014). Limits the mast, not the mount.
     pub max_height_m: f64,
+    /// Height of the structure the node stands on, such as a roof, above the ground [m]; 0 on the
+    /// ground. The antenna is `mount_m + height_agl_m` above the terrain (see `antenna_agl_m`).
+    #[serde(default)]
+    pub mount_m: f64,
     /// Electrical budget the node's supply can deliver [W] (JAM-005).
     pub power_budget_w: f64,
     /// Draw of electronics other than amplifiers [W] (PWR-001).
@@ -151,7 +156,15 @@ impl Radio {
     }
 }
 
+/// Highest structure a node may stand on [m].
+pub const MAX_MOUNT_M: f64 = 500.0;
+
 impl Node {
+    /// Antenna height above the terrain [m]: the structure under the node plus the mast.
+    pub fn antenna_agl_m(&self) -> f64 {
+        self.mount_m + self.height_agl_m
+    }
+
     /// Total electrical draw [W] (PWR-001).
     pub fn draw_w(&self) -> f64 {
         self.overhead_w + self.radios.iter().map(Radio::draw_w).sum::<f64>()
@@ -165,6 +178,9 @@ impl Node {
         }
         if !(self.height_agl_m >= 0.0 && self.height_agl_m <= self.max_height_m) {
             p.push(format!("height {} m exceeds the platform maximum {} m (or is negative)", self.height_agl_m, self.max_height_m));
+        }
+        if !(0.0..=MAX_MOUNT_M).contains(&self.mount_m) {
+            p.push(format!("mount height {} m must be 0 to {MAX_MOUNT_M} m", self.mount_m));
         }
         let draw = self.draw_w();
         if draw > self.power_budget_w {
@@ -205,5 +221,16 @@ mod tests {
         let mut n = archetype("relay-uhf").unwrap();
         n.power_budget_w = 1.0;
         assert!(n.problems().iter().any(|m| m.contains("exceeds the node budget")));
+        // A roof raises the antenna without counting against the mast limit (JAM-014).
+        let mut n = archetype("relay-uhf").unwrap();
+        n.mount_m = 30.0;
+        assert!(n.problems().is_empty(), "{:?}", n.problems());
+        assert_eq!(n.antenna_agl_m(), 40.0);
+        n.mount_m = -1.0;
+        assert!(n.problems().iter().any(|m| m.contains("mount height")));
+        // Specifications stored before the mount existed still load, on the ground.
+        let mut v = serde_json::to_value(archetype("relay-uhf").unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("mount_m");
+        assert_eq!(serde_json::from_value::<Node>(v).unwrap().mount_m, 0.0);
     }
 }

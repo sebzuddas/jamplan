@@ -2,7 +2,8 @@
   // Placement optimiser setup, run and results (bottom-left overlay, below the AoI list).
   import { assets } from '../stores/assets.svelte'
   import { features } from '../stores/features.svelte'
-  import { cancelOptimiser, opt, removeRun, runOptimiser, saveRunAsNodes, selectRun } from '../stores/opt.svelte'
+  import { cancelOptimiser, opt, removeRun, resetEdits, runOptimiser, saveRunAsNodes, selectRun } from '../stores/opt.svelte'
+  import { exportRunLayout } from '../stores/scenario.svelte'
   import type { OptIteration } from '../types'
 
   let collapsed = $state(false)
@@ -14,6 +15,8 @@
   const hasAoi = $derived(features.layers.some((l) => l.kind === 'aoi' && l.feature_count > 0))
   const run = $derived(opt.runs.find((r) => r.id === opt.selected) ?? null)
   const series = $derived<OptIteration[]>(opt.running ? opt.live : opt.iterations)
+  /** The selected run's layout as moved by hand, if it was. */
+  const edited = $derived(opt.edited && opt.edited.run === opt.selected ? opt.edited : null)
 
   /** A new archetype: pick its first enabled comms radio (else its first enabled one). */
   function setArchetype(id: string) {
@@ -78,6 +81,14 @@
         <input type="number" min="0" step="1" bind:value={s.pso.seed} disabled={opt.running} /></label>
       <label title="Receiver height above ground">Receiver m
         <input type="number" min="0" max="500" step="0.5" bind:value={s.rx_height_m} disabled={opt.running} /></label>
+      <label title="Weight a3 of power at the sites: substations, transformers, lines, poles and buildings (mains inferred) nearby score higher">Weight power
+        <input type="number" min="0" max="1" step="0.05" bind:value={s.siting.power_weight} disabled={opt.running} /></label>
+      <label title="Weight a4 against sites in woods, forest, tree rows or scrub">Penalty trees
+        <input type="number" min="0" max="1" step="0.05" bind:value={s.siting.tree_penalty} disabled={opt.running} /></label>
+      <label title="Power credit is full within 30 m of a power feature and falls to none at this distance">Power reach m
+        <input type="number" min="50" max="5000" step="50" bind:value={s.siting.reach_m} disabled={opt.running} /></label>
+      <label class="check" title="A node on a building stands on its roof: its antenna is higher by the building height">
+        <input type="checkbox" bind:checked={s.siting.use_roofs} disabled={opt.running} /> Nodes on roofs</label>
     </div>
 
     <div class="buttons">
@@ -118,18 +129,48 @@
             Coverage <b>{pct(r.score.coverage)}</b> (−10 dB {pct(r.score.coverage_minus10)}, +10 dB {pct(r.score.coverage_plus10)})
             with <b>{r.score.nodes_on}</b> of {run.settings.k} nodes · fitness {r.best_fitness.toFixed(3)} · {r.iterations} it. · {r.timing_s.toFixed(1)} s
           </p>
-          {#if r.score.in_keepout > 0}<p class="err">{r.score.in_keepout} node(s) inside a keep-out zone: no feasible layout found.</p>{/if}
+          {@const es = edited?.score ?? null}
+          {@const score = es?.score ?? r.score}
+          {@const layout = edited?.layout ?? r.best}
+          {@const sites = es?.sites ?? (edited ? undefined : r.sites)}
+          {#if edited}
+            <p class="edited">
+              <b>Moved by hand</b>{#if edited.scoring} · rescoring…{:else if es} · coverage <b>{pct(es.score.coverage)}</b>
+                (−10 dB {pct(es.score.coverage_minus10)}, +10 dB {pct(es.score.coverage_plus10)}) · fitness {es.fitness.toFixed(3)}
+                <span class:bad={es.fitness < r.best_fitness}>({es.fitness >= r.best_fitness ? '+' : ''}{(es.fitness - r.best_fitness).toFixed(3)})</span>{/if}
+              <button class="small" onclick={resetEdits} title="Put the markers back where the optimiser left them">Reset</button>
+            </p>
+          {:else if r.score.nodes_on > 0}
+            <p class="muted">Drag an amber marker (Select tool, 2D) to move it; the layout is rescored.</p>
+          {/if}
+          {#if score.in_keepout > 0}<p class="err">{score.in_keepout} node(s) inside a keep-out zone{edited ? '' : ': no feasible layout found'}.</p>{/if}
           <table>
             <thead><tr><th>Area</th><th>points</th><th>cov.</th><th>−10</th><th>+10</th></tr></thead>
             <tbody>
-              {#each r.score.per_area as a, i (i)}
+              {#each score.per_area as a, i (i)}
                 <tr><td>{a.name}</td><td>{a.points}</td><td>{pct(a.coverage)}</td><td>{pct(a.coverage_minus10)}</td><td>{pct(a.coverage_plus10)}</td></tr>
               {/each}
             </tbody>
           </table>
+          {#if sites}
+            <table>
+              <thead><tr><th>Node</th><th title="Roof height under the node">roof</th><th title="Power credit: 1 at a substation, less further from power">power</th><th title="Tree cover at the node">trees</th></tr></thead>
+              <tbody>
+                {#each layout as site, i (i)}
+                  {#if site.on && sites[i]}
+                    {@const info = sites[i]}
+                    <tr><td>{i + 1}</td><td>{info.roof_m > 0 ? `${info.roof_m.toFixed(0)} m` : 'ground'}</td><td>{pct(info.power)}</td>
+                      <td class:bad={info.trees > 0}>{info.trees > 0 ? pct(info.trees) : 'none'}</td></tr>
+                  {/if}
+                {/each}
+              </tbody>
+            </table>
+          {/if}
           <div class="buttons">
-            <button class="primary" disabled={r.score.nodes_on === 0 || r.score.in_keepout > 0} onclick={() => saveRunAsNodes(run.id)}
-              title="Create RF nodes at the amber markers">Save as nodes</button>
+            <button class="primary" disabled={score.nodes_on === 0 || score.in_keepout > 0 || !!edited?.scoring} onclick={() => saveRunAsNodes(run.id)}
+              title="Create RF nodes at the amber markers; on a roof when the run put nodes on roofs">Save as nodes</button>
+            <button disabled={score.nodes_on === 0 || !!edited?.scoring} onclick={() => exportRunLayout(run.id)}
+              title="Save the amber layout (with your edits) as GeoJSON in Downloads: nodes of the run's archetype, Z = antenna height above the ellipsoid">Export</button>
             <button onclick={() => selectRun(null)} title="Hide this layout from the map">Hide</button>
             <button class="danger" onclick={() => removeRun(run.id)}>Delete</button>
           </div>
@@ -167,11 +208,15 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; margin-top: 4px; }
   .grid label { display: flex; flex-direction: column; gap: 1px; color: var(--muted); }
   .grid .wide { grid-column: 1 / -1; }
+  .grid label.check { flex-direction: row; align-items: center; gap: 4px; }
+  .bad { color: #ff6b6b; }
   .grid input, .grid select { padding: 2px 4px; min-width: 0; }
   .buttons { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
   .buttons button { padding: 2px 10px; }
   .danger { border-color: #7a3030; color: #ff8a8a; }
   .muted { color: var(--muted); }
+  .edited { border-left: 2px solid #ffaa00; padding-left: 6px; }
+  .edited button { margin-left: 4px; }
   .bar { height: 4px; background: var(--border); border-radius: 2px; margin-top: 4px; overflow: hidden; }
   .bar div { height: 100%; background: #ffaa00; }
   svg { display: block; margin-top: 6px; background: rgb(0 0 0 / 0.2); border-radius: 3px; }

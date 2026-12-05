@@ -10,6 +10,8 @@ mod nodes;
 pub use mission::{Band, KeepOut, MissionFeature};
 mod project;
 mod runs;
+mod sim;
+pub use sim::{SimEvent, SimSample};
 pub use nodes::RfNode;
 pub use runs::{OptIteration, RunSummary};
 pub use features::{ImportReport, UserFeature, UserLayer};
@@ -235,10 +237,69 @@ mod tests {
         }
         assert_eq!(store.iterations(&run).await.unwrap(), its);
         store.finish_run(&run, "done", Some(&serde_json::json!({ "ok": true })), None).await.unwrap();
-        let r = store.list_runs(&p.id).await.unwrap();
+        let r = store.list_runs(&p.id, "placement").await.unwrap();
         assert_eq!((r.len(), r[0].status.as_str(), r[0].iterations, r[0].seed), (1, "done", 100, 7));
+        assert!(store.list_runs(&p.id, "simulation").await.unwrap().is_empty());
         store.delete_run(&run).await.unwrap();
-        assert!(store.list_runs(&p.id).await.unwrap().is_empty());
+        assert!(store.list_runs(&p.id, "placement").await.unwrap().is_empty());
         sqlx::query("DELETE FROM project WHERE id::text = $1").bind(&p.id).execute(store.pool()).await.unwrap();
+    }
+    /// Simulation traces: samples and events come back in time order; deleting the run removes them.
+    #[tokio::test]
+    async fn sim_trace_round_trip() {
+        let Ok(store) = Store::connect(&database_url()).await else {
+            eprintln!("PostGIS not reachable; skipping");
+            return;
+        };
+        let c = bp_geo::LonLat { lon: -3.19, lat: 55.95 };
+        let p = store.create_project("_test_sim", c, bp_geo::extent::square_bbox(c, 5.0), 5.0).await.unwrap();
+        let e = store.create_experiment(&p.id, "simulation", "test", &serde_json::json!({})).await.unwrap();
+        let run = store.create_run(&e, 1).await.unwrap();
+        let samples: Vec<SimSample> = (0..6000)
+            .map(|i| SimSample {
+                trial: 0, drone: i % 3, t_ms: (i / 3) as i64 * 500, lon: -3.19, lat: 55.95 + i as f64 * 1e-6, alt_m: 30.0,
+                heading_deg: 180.0, speed_m_s: 24.0, mode: "flying".into(), inertial: false,
+                links: serde_json::json!([{ "role": "command", "q": 0.9, "js_db": -3.0, "sinr_db": 12.0, "up": true }]),
+            })
+            .collect();
+        let mut shuffled = samples.clone();
+        shuffled.reverse();
+        store.append_sim_samples(&run, &shuffled).await.unwrap();
+        let events: Vec<SimEvent> = ["launch", "link_down", "failsafe", "crashed"]
+            .iter()
+            .map(|k| SimEvent { trial: 0, t_ms: 1000, drone: 1, kind: (*k).into(), detail: String::new() })
+            .collect();
+        store.append_sim_events(&run, &events).await.unwrap();
+        assert_eq!(store.sim_samples(&run, 0).await.unwrap(), samples);
+        assert_eq!(store.sim_events(&run, 0).await.unwrap(), events, "same time: kept in order");
+        assert!(store.sim_samples(&run, 1).await.unwrap().is_empty());
+        store.delete_run(&run).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM sim_sample WHERE run_id::text = $1").bind(&run).fetch_one(store.pool()).await.unwrap();
+        assert_eq!(left, 0);
+        sqlx::query("DELETE FROM project WHERE id::text = $1").bind(&p.id).execute(store.pool()).await.unwrap();
+    }
+
+    /// Clip the EGM2008 grid into a dev project and sample it (opt-in; leaves the geoid loaded):
+    ///   BP_GEOID_FILE=<us_nga_egm08_25.tif> BP_GEOID_PROJECT=<id> cargo test -p bp-store -- --ignored geoid
+    #[tokio::test]
+    #[ignore]
+    async fn geoid_clip_and_sample() {
+        let store = Store::connect(&database_url()).await.unwrap();
+        let project = std::env::var("BP_GEOID_PROJECT").expect("set BP_GEOID_PROJECT");
+        let grid = std::fs::read(std::env::var("BP_GEOID_FILE").expect("set BP_GEOID_FILE")).unwrap();
+        let p = store.get_project(&project).await.unwrap().expect("project");
+        store.replace_geoid(&project, p.bbox, &grid).await.unwrap();
+        let mid = bp_geo::LonLat { lon: (p.bbox.west + p.bbox.east) / 2.0, lat: (p.bbox.south + p.bbox.north) / 2.0 };
+        let n = store.geoid_undulation(&project, mid).await.unwrap().expect("undulation inside the site");
+        eprintln!("N at {mid:?} = {n:.3} m");
+        // EGM2008 spans about −107 m to +86 m.
+        assert!((-110.0..=90.0).contains(&n));
+        // Bilinear: a point between two nearby points lies between their values (smooth field).
+        let east = bp_geo::LonLat { lon: mid.lon + 0.01, ..mid };
+        let half = bp_geo::LonLat { lon: mid.lon + 0.005, ..mid };
+        let (ne, nh) = (store.geoid_undulation(&project, east).await.unwrap().unwrap(), store.geoid_undulation(&project, half).await.unwrap().unwrap());
+        assert!(nh >= n.min(ne) - 0.01 && nh <= n.max(ne) + 0.01, "{n} {nh} {ne}");
+        // Nothing far outside the clip.
+        assert!(store.geoid_undulation(&project, bp_geo::LonLat { lon: mid.lon + 5.0, lat: mid.lat }).await.unwrap().is_none());
     }
 }

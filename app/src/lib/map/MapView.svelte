@@ -15,12 +15,14 @@
   import { coverageAt } from '../ipc'
   import { BLANK_PNG, corners } from './bindings'
   import type { ImageSource } from 'maplibre-gl'
-  import { addAoi, addFeature, features, featuresGeoJson, zoneOf } from '../stores/features.svelte'
+  import { addAoi, addFeature, addLaunchSite, features, featuresGeoJson, zoneOf } from '../stores/features.svelte'
   import { registerProtocol, tileUrl } from './protocol'
   import { cancelEdit, setEditor, setMap, startEdit, zoomToProject } from './controller'
   import { enableVertexEdit } from './vertexEdit'
-  import { shownLayout } from '../stores/opt.svelte'
-  import type { Polygon } from 'geojson'
+  import { moveSite, shownLayout, sitesEditable } from '../stores/opt.svelte'
+  import { enableSiteDrag, sitesGeoJson } from './optSites'
+  import { droneAt, sim, simTracks } from '../stores/sim.svelte'
+  import type { Point, Polygon } from 'geojson'
 
   let container: HTMLDivElement
   let drawing: ReturnType<typeof enableDrawing> | null = null
@@ -121,7 +123,7 @@
       const present = CLICKABLE.filter((id) => m.getLayer(id) && m.getLayoutProperty(id, 'visibility') !== 'none')
       const hit = m.queryRenderedFeatures(e.point, { layers: present })[0]
       if (hit?.layer.id === 'rf-node') return void ((assets.openNode = String(hit.properties.id)), (app.selection = { kind: 'none' }))
-      if (hit && /^(drawn|imported|aoi|asset)-/.test(hit.layer.id)) app.selection = { kind: 'drawn', id: String(hit.properties.id) }
+      if (hit && /^(drawn|imported|aoi|asset|launch)-/.test(hit.layer.id)) app.selection = { kind: 'drawn', id: String(hit.properties.id) }
       else app.selection = hit ? flattenProps(panelIdOf(hit.layer.id), { ...hit.properties }) : { kind: 'none' }
     })
     drawing = enableDrawing(m, {
@@ -131,6 +133,10 @@
           app.drawingAoi = false
           app.tool = 'select'
           void addAoi(geometry as Polygon)
+        } else if (app.drawingLaunch && kind === 'point') {
+          app.drawingLaunch = false
+          app.tool = 'select'
+          void addLaunchSite(geometry as Point)
         } else void addFeature(kind, geometry)
       },
       onSketch: (s) => { app.sketch = s },
@@ -160,6 +166,8 @@
     const stopNodeDrag = enableNodeDrag(m, () => app.tool === 'select' && !app.view3d, () => assets.nodes,
       (id, lon, lat) => void relocateNode(id, lon, lat), (id) => { assets.openNode = id },
       (id, lon, lat) => dragPreview(id, lon, lat))
+    const stopSiteDrag = enableSiteDrag(m, () => app.tool === 'select' && !app.view3d && sitesEditable(), shownLayout,
+      (i, lon, lat) => void moveSite(i, lon, lat))
     const stopEdit = enableSiteEdit(
       m,
       () => (app.view3d || app.tool !== 'select' ? null : app.project),
@@ -184,6 +192,7 @@
       editor.stop()
       setEditor(null)
       stopNodeDrag()
+      stopSiteDrag()
       labels?.clear()
       drawing?.stop()
       stopEdit()
@@ -262,11 +271,44 @@
   // Optimised layout: the running optimiser's best so far, or the selected run's best.
   $effect(() => {
     void styleRev
-    const sites = shownLayout().filter((x) => x.on)
-    ;(map?.getSource('opt-layout') as GeoJSONSource | undefined)?.setData({
+    ;(map?.getSource('opt-layout') as GeoJSONSource | undefined)?.setData(sitesGeoJson(shownLayout()))
+  })
+
+  // Simulation replay: tracks and operators of the replayed trial, drones at the replay time.
+  $effect(() => {
+    void styleRev
+    const tracks = simTracks()
+    const run = sim.runs.find((r) => r.id === sim.selected)
+    const drones = run?.result?.trials.find((t) => t.index === sim.trial)?.drones ?? []
+    ;(map?.getSource('sim-tracks') as GeoJSONSource | undefined)?.setData({
       type: 'FeatureCollection',
-      features: sites.map((x) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [x.lon, x.lat] }, properties: {} })),
+      features: [
+        ...[...tracks.values()].filter((l) => l.length > 1).map((l) => ({
+          type: 'Feature' as const, geometry: { type: 'LineString' as const, coordinates: l.map((s) => [s.lon, s.lat]) }, properties: { part: 'track' },
+        })),
+        ...(tracks.size ? drones : []).map((d) => ({
+          type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [d.launch.lon, d.launch.lat] }, properties: { part: 'operator' },
+        })),
+      ],
     })
+  })
+  $effect(() => {
+    void styleRev
+    const t = sim.t_ms
+    const features = []
+    for (const [drone, list] of simTracks()) {
+      const s = droneAt(list, t)
+      if (!s) continue
+      const down = s.links.some((l) => !l.up)
+      const state = s.mode === 'flying' ? (down ? 'jammed' : 'flying')
+        : s.mode === 'hover' || s.mode === 'returning' || s.mode === 'landing' ? 'holding'
+        : s.mode === 'autonomous' || s.mode === 'leaked' ? s.mode : 'down'
+      features.push({
+        type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [s.lon, s.lat] },
+        properties: { drone: drone + 1, state, inertial: s.inertial },
+      })
+    }
+    ;(map?.getSource('sim-drones') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features })
   })
 
   // RF nodes and their labels.

@@ -1,6 +1,7 @@
 //! The placement problem and its coverage evaluation (OPT-016).
 
 use crate::Site;
+use crate::siting::{SiteField, SiteInfo, Siting};
 use bp_geo::{BBox, LonLat};
 use bp_rf::{Beam, Raster, Surface};
 use rayon::prelude::*;
@@ -59,6 +60,8 @@ pub struct Spec {
     pub k: usize,
     /// Reception points along the longer side of each area's bounding box.
     pub points_per_side: usize,
+    /// Roofs, power and trees (OPT-020).
+    pub siting: Siting,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +103,7 @@ pub struct Problem<'a> {
     /// Area index of each point.
     point_area: Vec<usize>,
     areas: Vec<AreaInfo>,
+    field: SiteField,
 }
 
 impl<'a> Problem<'a> {
@@ -148,7 +152,8 @@ impl<'a> Problem<'a> {
             }
             areas.push(AreaInfo { id: area.id.clone(), name: area.name.clone(), points: count, spacing_m: raster.cell_size_m() });
         }
-        Ok(Self { surface, spec, points, point_area, areas })
+        let field = SiteField::new(spec.region, &spec.siting);
+        Ok(Self { surface, spec, points, point_area, areas, field })
     }
 
     pub fn spec(&self) -> &Spec {
@@ -165,10 +170,15 @@ impl<'a> Problem<'a> {
         self.spec.keepouts.iter().any(|k| polygon_contains(k, p))
     }
 
-    /// Received power [dBm] at `p` from a node at `tx`.
-    fn rss(&self, tx: LonLat, p: LonLat) -> f64 {
+    /// What a site offers: roof height, power and trees.
+    pub fn site(&self, p: LonLat) -> SiteInfo {
+        self.field.at(p)
+    }
+
+    /// Received power [dBm] at `p` from a node at `tx` with its antenna `tx_h` above ground.
+    fn rss(&self, tx: LonLat, tx_h: f64, p: LonLat) -> f64 {
         let r = &self.spec.radio;
-        let loss = bp_rf::path_loss_db(self.surface, tx, r.height_agl_m, p, self.spec.rx_height_m, r.freq_mhz);
+        let loss = bp_rf::path_loss_db(self.surface, tx, tx_h, p, self.spec.rx_height_m, r.freq_mhz);
         let pattern = match r.beam {
             Beam::Omni => 0.0,
             beam => {
@@ -183,10 +193,16 @@ impl<'a> Problem<'a> {
 
     /// Strongest received power [dBm] per reception point from the switched-on nodes.
     fn best_rss(&self, layout: &[Site]) -> Vec<f64> {
-        let on: Vec<LonLat> = layout.iter().filter(|s| s.on).map(|s| LonLat { lon: s.lon, lat: s.lat }).collect();
+        // A node on a building stands on its roof.
+        let on: Vec<(LonLat, f64)> = layout
+            .iter()
+            .filter(|s| s.on)
+            .map(|s| LonLat { lon: s.lon, lat: s.lat })
+            .map(|tx| (tx, self.spec.radio.height_agl_m + self.field.at(tx).roof_m))
+            .collect();
         self.points
             .par_iter()
-            .map(|&p| on.iter().map(|&tx| self.rss(tx, p)).fold(f64::NEG_INFINITY, f64::max))
+            .map(|&p| on.iter().map(|&(tx, h)| self.rss(tx, h, p)).fold(f64::NEG_INFINITY, f64::max))
             .collect()
     }
 

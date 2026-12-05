@@ -46,7 +46,7 @@
   {/if}
   {#if app.tool !== 'select'}
     <span class="cell tool">
-      {#if app.drawingAoi}New area of interest: {/if}
+      {#if app.drawingAoi}New area of interest: {/if}{#if app.drawingLaunch}New drone launch site: {/if}
       {#if app.tool === 'point'}Click to add a point · Esc to stop
       {:else}Click to add vertices · double-click or Enter to finish · Backspace undo · Esc cancel{/if}
       {#if app.sketch} · {app.sketch.vertices} vertices, {app.sketch.length_m >= 1000 ? `${(app.sketch.length_m / 1000).toFixed(2)} km` : `${app.sketch.length_m.toFixed(0)} m`}{/if}

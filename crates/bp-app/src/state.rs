@@ -24,6 +24,8 @@ pub struct AppState {
     pub fetch_slots: Semaphore,
     /// Cancel flag of the running placement optimisation, if one is running.
     pub opt_cancel: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    /// Cancel flag of the running simulation, if one is running.
+    pub sim_cancel: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 impl AppState {
@@ -38,6 +40,7 @@ impl AppState {
             basemap_slots: Semaphore::new(2),
             fetch_slots: Semaphore::new(6),
             opt_cancel: std::sync::Mutex::new(None),
+            sim_cancel: std::sync::Mutex::new(None),
         }
     }
 
@@ -78,4 +81,33 @@ impl AppState {
 
 pub fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
+}
+
+/// A one-at-a-time run slot holding the run's cancel flag.
+pub type RunSlot = std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>;
+
+/// Takes a run slot (or fails if a run is already in it) and clears it however the run ends.
+pub struct Running<'a>(&'a RunSlot);
+
+impl<'a> Running<'a> {
+    pub fn take(slot: &'a RunSlot, what: &str) -> Result<(Self, Arc<std::sync::atomic::AtomicBool>), String> {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if s.is_some() {
+            return Err(format!("{what} is already running"));
+        }
+        *s = Some(cancel.clone());
+        Ok((Self(slot), cancel))
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Whether a run slot is free.
+pub fn idle(slot: &RunSlot) -> bool {
+    slot.lock().unwrap_or_else(|e| e.into_inner()).is_none()
 }

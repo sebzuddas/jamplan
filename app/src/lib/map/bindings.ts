@@ -40,6 +40,7 @@ export const bindings: Record<string, MapLayerPart[]> = {
   'g-imported': userParts('imported'),
   'g-aoi': userParts('aoi'),
   'g-asset': userParts('asset'),
+  'g-launch': userParts('launch'),
   keepout: [part('keepout-fill', 'fill-opacity', 0.14), part('keepout-line', 'line-opacity')],
   'rf-nodes': [part('rf-node-ring', 'circle-opacity'), part('rf-node', 'circle-opacity')],
   site: [part('site-fill', 'fill-opacity', 0.06), part('site-line', 'line-opacity'), part('site-handles', 'circle-opacity', 1, '2d')],
@@ -53,7 +54,7 @@ export const panelIdOf = (mapLayerId: string) =>
   Object.entries(bindings).find(([, parts]) => parts.some((p) => p.id === mapLayerId))?.[0]
 
 /** Sketch layers (and the optimised layout) are always drawn on top of everything. */
-export const SKETCH_LAYERS = ['opt-site', 'sketch-fill', 'sketch-line', 'sketch-vertex', 'vertex-edit-fill', 'vertex-edit-line', 'vertex-edit-mid', 'vertex-edit-vertex']
+export const SKETCH_LAYERS = ['sim-track', 'sim-operator', 'sim-drone', 'opt-site', 'sketch-fill', 'sketch-line', 'sketch-vertex', 'vertex-edit-fill', 'vertex-edit-line', 'vertex-edit-mid', 'vertex-edit-vertex']
 
 const USER_IDS = (g: string) => [`${g}-point`, `${g}-line`, `${g}-outline`, `${g}-area`]
 /** 1x1 transparent PNG: the coverage image before anything is computed. */
@@ -63,7 +64,7 @@ export const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB
 export const corners = (b: { west: number; south: number; east: number; north: number }) =>
   [[b.west, b.north], [b.east, b.north], [b.east, b.south], [b.west, b.south]] as [[number, number], [number, number], [number, number], [number, number]]
 
-export const CLICKABLE = ['rf-node', ...USER_IDS('aoi'), ...USER_IDS('asset'), ...USER_IDS('drawn'), ...USER_IDS('imported'), 'site-fill', 'buildings', 'buildings-3d', 'vegetation', 'vegetation-3d', 'roads', 'pw-trans', 'pw-dist', 'pw-sub-area', 'pw-sub-point', 'pw-plant-area', 'pw-plant-point', 'pw-tower']
+export const CLICKABLE = ['rf-node', ...USER_IDS('aoi'), ...USER_IDS('asset'), ...USER_IDS('launch'), ...USER_IDS('drawn'), ...USER_IDS('imported'), 'site-fill', 'buildings', 'buildings-3d', 'vegetation', 'vegetation-3d', 'roads', 'pw-trans', 'pw-dist', 'pw-sub-area', 'pw-sub-point', 'pw-plant-area', 'pw-plant-point', 'pw-tower']
 
 const OSM = '© OpenStreetMap contributors'
 
@@ -99,6 +100,8 @@ export function buildStyle(p: Project | null): StyleSpecification {
     'rf-nodes': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     keepout: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'opt-layout': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+    'sim-tracks': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+    'sim-drones': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'rf-preview': { type: 'image', url: BLANK_PNG, coordinates: corners(p.bbox) },
   } satisfies Record<string, SourceSpecification>)
 
@@ -141,6 +144,16 @@ export function buildStyle(p: Project | null): StyleSpecification {
     ...userLayers('imported'),
     ...userLayers('aoi'),
     ...userLayers('asset'),
+    ...userLayers('launch'),
+    // Simulation replay: drone tracks, operators (at the launch points) and drones coloured by state.
+    { id: 'sim-track', type: 'line', source: 'sim-tracks', filter: ['==', ['get', 'part'], 'track'],
+      paint: { 'line-color': '#d0d0d0', 'line-width': 1, 'line-opacity': 0.6, 'line-dasharray': [2, 2] } },
+    { id: 'sim-operator', type: 'circle', source: 'sim-tracks', filter: ['==', ['get', 'part'], 'operator'],
+      paint: { 'circle-radius': 4, 'circle-color': '#ffffff', 'circle-stroke-color': '#ff3b30', 'circle-stroke-width': 2 } },
+    { id: 'sim-drone', type: 'circle', source: 'sim-drones',
+      paint: { 'circle-radius': 6, 'circle-stroke-color': ['case', ['get', 'inertial'], '#ff9500', '#111111'], 'circle-stroke-width': 1.5,
+               'circle-color': ['match', ['get', 'state'], 'flying', '#30d158', 'jammed', '#bf5af2', 'autonomous', '#ff9500',
+                                'holding', '#ffd400', 'leaked', '#ff3b30', '#8e8e93'] } },
     // Optimised layout (not yet saved as nodes): hollow amber markers.
     { id: 'opt-site', type: 'circle', source: 'opt-layout',
       paint: { 'circle-radius': 8, 'circle-color': 'rgba(255,170,0,0.25)', 'circle-stroke-color': '#ffaa00', 'circle-stroke-width': 2.5 } },
@@ -185,8 +198,8 @@ const DRAWN_SEL = '#ffd400'
 /** Paint value that differs for the selected drawn feature. */
 const selected = (on: unknown, off: unknown) => ['case', ['get', 'selected'], on, off] as never
 
-type UserGroup = 'drawn' | 'imported' | 'aoi' | 'asset'
-const USER_COLOUR: Record<UserGroup, string> = { drawn: '#d633c4', imported: '#1f9bd6', aoi: '#2ecc71', asset: '#f39c12' }
+type UserGroup = 'drawn' | 'imported' | 'aoi' | 'asset' | 'launch'
+const USER_COLOUR: Record<UserGroup, string> = { drawn: '#d633c4', imported: '#1f9bd6', aoi: '#2ecc71', asset: '#f39c12', launch: '#ff3b30' }
 
 function userParts(g: UserGroup): MapLayerPart[] {
   return [part(`${g}-area`, 'fill-opacity', 1), part(`${g}-outline`, 'line-opacity'), part(`${g}-line`, 'line-opacity'), part(`${g}-point`, 'circle-opacity')]

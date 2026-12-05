@@ -81,6 +81,22 @@ impl Store {
         Ok(())
     }
 
+    /// Height [m] of the tallest OSM building under a point (9 m when untagged, as in
+    /// `building_footprints`), or None off buildings. A node there stands on the roof.
+    pub async fn building_height_at(&self, project: &str, at: bp_geo::LonLat) -> anyhow::Result<Option<f64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT max(coalesce(f.height_m, 9))
+             FROM osm_feature f
+             WHERE f.project_id::text = $1 AND f.kind = 'building'
+               AND ST_Intersects(f.geom, ST_SetSRID(ST_MakePoint($2, $3), 4326))",
+        )
+        .bind(project)
+        .bind(at.lon)
+        .bind(at.lat)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
     /// Building footprints over a box as (GeoJSON polygon, height m), multipolygons split.
     pub async fn building_footprints(&self, project: &str, b: bp_geo::BBox) -> anyhow::Result<Vec<(Value, f64)>> {
         let rows: Vec<(String, f64)> = sqlx::query_as(
@@ -98,6 +114,36 @@ impl Store {
         .fetch_all(self.pool())
         .await?;
         rows.into_iter().map(|(g, h)| Ok((serde_json::from_str(&g)?, h))).collect()
+    }
+
+    /// Power network features over a box as (GeoJSON point, line or polygon, `power` tag value),
+    /// multi-geometries split (for placement siting).
+    pub async fn power_features(&self, project: &str, b: bp_geo::BBox) -> anyhow::Result<Vec<(Value, String)>> {
+        self.osm_parts(project, b, "power", "coalesce(f.tags->>'power', '')", "('POINT', 'LINESTRING', 'POLYGON')").await
+    }
+
+    /// Vegetation areas over a box as (GeoJSON polygon, class: wood, forest, scrub, ...).
+    pub async fn vegetation_areas(&self, project: &str, b: bp_geo::BBox) -> anyhow::Result<Vec<(Value, String)>> {
+        self.osm_parts(project, b, "vegetation", "coalesce(f.tags->>'natural', f.tags->>'landuse', '')", "('POLYGON')").await
+    }
+
+    async fn osm_parts(&self, project: &str, b: bp_geo::BBox, kind: &str, class: &str, types: &str) -> anyhow::Result<Vec<(Value, String)>> {
+        let rows: Vec<(String, String)> = sqlx::query_as(&format!(
+            "SELECT ST_AsGeoJSON(d.geom, 7), {class}
+             FROM osm_feature f, LATERAL ST_Dump(f.geom) d
+             WHERE f.project_id::text = $1 AND f.kind = $6
+               AND GeometryType(d.geom) IN {types}
+               AND f.geom && ST_MakeEnvelope($2, $3, $4, $5, 4326)"
+        ))
+        .bind(project)
+        .bind(b.west)
+        .bind(b.south)
+        .bind(b.east)
+        .bind(b.north)
+        .bind(kind)
+        .fetch_all(self.pool())
+        .await?;
+        rows.into_iter().map(|(g, c)| Ok((serde_json::from_str(&g)?, c))).collect()
     }
 
     /// Whether a point lies inside the project's site extent.

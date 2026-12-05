@@ -120,6 +120,7 @@ pub enum Beam {
 #[derive(Debug, Clone, Copy)]
 pub struct Emitter {
     pub at: LonLat,
+    /// Antenna height above the terrain [m], including any structure the node stands on.
     pub height_agl_m: f64,
     pub freq_mhz: f64,
     /// Transmit power plus antenna gain [dBm].
@@ -176,12 +177,13 @@ fn enu(o: LonLat, p: LonLat) -> (f64, f64) {
     ((p.lon - o.lon).to_radians() * n * phi.cos(), (p.lat - o.lat).to_radians() * m)
 }
 
-/// Path loss [dB] from `tx` to a receiver at `rx` (heights above the surface: antennas on
-/// rooftops stand on the roof).
+/// Path loss [dB] from `tx` to a receiver at `rx`. The transmitter is `tx_h` above the terrain:
+/// a node on a roof carries the roof in `tx_h` (its mount height), so it is not lifted again by
+/// the building raster. The receiver is `rx_h` above the surface (on a roof inside a footprint).
 pub fn path_loss_db(surf: Surface, tx: LonLat, tx_h: f64, rx: LonLat, rx_h: f64, f_mhz: f64) -> f64 {
     let (dx, dy) = enu(tx, rx);
     let d = dx.hypot(dy).max(1.0);
-    let zt = surf.top(tx) + tx_h;
+    let zt = surf.ground(tx) + tx_h;
     let zr = surf.top(rx) + rx_h;
     let lambda = 299.792_458 / f_mhz; // m
     let n = surf.samples(d);
@@ -248,5 +250,12 @@ mod tests {
         let blocked = path_loss_db(Surface { dem: &dem, buildings: Some(&b) }, tx, 10.0, rx, 10.0, 900.0);
         let clear = path_loss_db(Surface::terrain(&dem), tx, 10.0, rx, 10.0, 900.0);
         assert!(blocked - clear > 20.0, "building adds only {:.1} dB", blocked - clear);
+
+        // A transmitter inside a footprint stands at terrain + its own height: the building
+        // raster does not lift it, so a node on that 40 m roof needs the roof in its height.
+        let surf = Surface { dem: &dem, buildings: Some(&b) };
+        let on_roof = path_loss_db(surf, mid, 40.0 + 2.0, rx, 1.5, 900.0);
+        let at_ground = path_loss_db(surf, mid, 2.0, rx, 1.5, 900.0);
+        assert!(at_ground - on_roof > 10.0, "roof gains only {:.1} dB", at_ground - on_roof);
     }
 }

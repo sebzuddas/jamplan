@@ -1,5 +1,5 @@
 // The open project's user layers (drawn and imported) and their features.
-import type { FeatureCollection, MultiPolygon, Polygon } from 'geojson'
+import type { FeatureCollection, MultiPolygon, Point, Polygon } from 'geojson'
 import {
   createFeature, deleteFeature, deleteUserLayer, importLayer, keepoutZones, listFeatures, listUserLayers, regenerateKeepout,
   setLayerRole, updateFeature, updateKeepout, updateUserLayer,
@@ -144,7 +144,7 @@ export function featuresGeoJson(selectedId: string | null): FeatureCollection {
 export const fmtLength = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(0)} m`)
 export const fmtArea = (m2: number) => (m2 >= 1e6 ? `${(m2 / 1e6).toFixed(3)} km²` : `${m2.toFixed(0)} m²`)
 
-export type Role = 'plain' | 'aoi' | 'asset'
+export type Role = 'plain' | 'aoi' | 'asset' | 'launch'
 
 /**
  * Give a user layer a mission role: area of interest (needs coverage; statistics per area) or
@@ -177,6 +177,26 @@ export async function addAoi(geometry: Polygon) {
     const { layer, feature } = await createFeature(p.id, 'area', name, geometry)
     try {
       await setLayerRole(layer.id, 'aoi', 0)
+    } finally {
+      await loadFeatures(p.id)
+    }
+    app.selection = { kind: 'drawn', id: feature.id }
+    app.notice = null
+  } catch (e) {
+    app.notice = String(e)
+  }
+}
+
+/** Mark a drone launch site at a clicked point, named "Launch n" (THR-008). */
+export async function addLaunchSite(geometry: Point) {
+  const p = app.project
+  if (!p) return
+  const used = features.layers.map((l) => Number(/^Launch (\d+)$/.exec(l.name)?.[1] ?? 0))
+  const name = `Launch ${Math.max(0, ...used) + 1}`
+  try {
+    const { layer, feature } = await createFeature(p.id, 'point', name, geometry)
+    try {
+      await setLayerRole(layer.id, 'launch', 0)
     } finally {
       await loadFeatures(p.id)
     }

@@ -44,7 +44,7 @@ pub const ARCHETYPES: &[Archetype] = &[
         name: "Comms relay, UHF mast (generic)",
         description: "Two omni UHF comms radios on a 12 m mast",
         build: || Node {
-            platform: PlatformKind::Mast, height_agl_m: 10.0, max_height_m: 12.0, power_budget_w: 400.0, overhead_w: 30.0,
+            platform: PlatformKind::Mast, height_agl_m: 10.0, max_height_m: 12.0, mount_m: 0.0, power_budget_w: 400.0, overhead_w: 30.0,
             radios: vec![
                 comms("C2 UHF", 400.0, 0.025, 10.0, 3.0, OMNI, Role::ProvideC2, 10.0),
                 comms("Data UHF", 450.0, 1.0, 20.0, 5.0, OMNI, Role::ProvideData, 15.0),
@@ -58,7 +58,7 @@ pub const ARCHETYPES: &[Archetype] = &[
         name: "Comms relay, 2.4 GHz vehicle (generic)",
         description: "Sector mesh radios on a vehicle mast",
         build: || Node {
-            platform: PlatformKind::Vehicle, height_agl_m: 4.0, max_height_m: 6.0, power_budget_w: 200.0, overhead_w: 20.0,
+            platform: PlatformKind::Vehicle, height_agl_m: 4.0, max_height_m: 6.0, mount_m: 0.0, power_budget_w: 200.0, overhead_w: 20.0,
             radios: vec![
                 comms("Mesh A", 2400.0, 20.0, 1.0, 12.0, SECTOR90, Role::ProvideRelay, 12.0),
                 comms("Mesh B", 2400.0, 20.0, 1.0, 12.0, Pattern::Sector { beamwidth_deg: 90.0 }, Role::ProvideRelay, 12.0),
@@ -72,7 +72,7 @@ pub const ARCHETYPES: &[Archetype] = &[
         name: "Jamming node, 4-band omni (generic)",
         description: "Spot, barrage and sweep radios across command, video and navigation bands",
         build: || Node {
-            platform: PlatformKind::Mast, height_agl_m: 6.0, max_height_m: 8.0, power_budget_w: 1500.0, overhead_w: 50.0,
+            platform: PlatformKind::Mast, height_agl_m: 6.0, max_height_m: 8.0, mount_m: 0.0, power_budget_w: 1500.0, overhead_w: 50.0,
             radios: vec![
                 jam("Command spot 868", 868.0, 2.0, 20.0, 3.0, OMNI, Role::DenyCommand, Strategy::Spot),
                 jam("Command barrage 2.4G", 2440.0, 80.0, 50.0, 5.0, OMNI, Role::DenyCommand, Strategy::Barrage),
@@ -86,7 +86,7 @@ pub const ARCHETYPES: &[Archetype] = &[
         name: "Jamming node, directional 2.4/5.8 GHz (generic)",
         description: "High-gain sector radios for a threat bearing",
         build: || Node {
-            platform: PlatformKind::Vehicle, height_agl_m: 3.0, max_height_m: 5.0, power_budget_w: 800.0, overhead_w: 40.0,
+            platform: PlatformKind::Vehicle, height_agl_m: 3.0, max_height_m: 5.0, mount_m: 0.0, power_budget_w: 800.0, overhead_w: 40.0,
             radios: vec![
                 jam("Command 2.4G sector", 2440.0, 80.0, 40.0, 14.0, SECTOR90, Role::DenyCommand, Strategy::Barrage),
                 jam("Video 5.8G sector", 5800.0, 40.0, 40.0, 14.0, Pattern::Sector { beamwidth_deg: 60.0 }, Role::DenyVideo, Strategy::Barrage),
@@ -100,7 +100,7 @@ pub const ARCHETYPES: &[Archetype] = &[
         name: "Jamming node, portable (generic)",
         description: "Low-power spot jammer for close protection",
         build: || Node {
-            platform: PlatformKind::Mast, height_agl_m: 2.0, max_height_m: 3.0, power_budget_w: 150.0, overhead_w: 10.0,
+            platform: PlatformKind::Mast, height_agl_m: 2.0, max_height_m: 3.0, mount_m: 0.0, power_budget_w: 150.0, overhead_w: 10.0,
             radios: vec![
                 jam("Command spot 2.4G", 2440.0, 10.0, 10.0, 3.0, OMNI, Role::DenyCommand, Strategy::Spot),
                 jam("Video spot 5.8G", 5800.0, 20.0, 5.0, 3.0, OMNI, Role::DenyVideo, Strategy::Spot),

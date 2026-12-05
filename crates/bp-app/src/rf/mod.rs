@@ -10,7 +10,7 @@ use crate::state::{AppState, err};
 use bp_adapt_sionna::{RadioMapRequest, Sionna, Solver, Tx};
 use bp_geo::{BBox, LonLat};
 use bp_store::RfNode;
-use bp_world::{Function, Node, Pattern, Radio};
+use bp_world::{Function, Node, Pattern, PlatformKind, Radio};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -74,12 +74,36 @@ pub async fn create_node(
 ) -> Result<NodeView, String> {
     let at = LonLat { lon, lat };
     check_inside(&state, &project, at).await?;
-    let spec = bp_world::archetype(&archetype).ok_or_else(|| format!("unknown archetype {archetype}"))?;
-    let store = state.store().await?;
-    let n = store.list_nodes(&project).await.map_err(err)?.len() + 1;
+    create_node_at(state.store().await?, &project, &archetype, at, None).await
+}
+
+/// Create a node of an archetype at a checked position. It stands on `mount_m` when given,
+/// otherwise on whatever is under it (`mount_at`).
+pub(crate) async fn create_node_at(store: &bp_store::Store, project: &str, archetype: &str, at: LonLat, mount_m: Option<f64>) -> Result<NodeView, String> {
+    let mut spec = bp_world::archetype(archetype).ok_or_else(|| format!("unknown archetype {archetype}"))?;
+    spec.mount_m = match mount_m {
+        Some(m) => m,
+        None => mount_at(store, project, spec.platform, at).await?,
+    };
+    let n = store.list_nodes(project).await.map_err(err)?.len() + 1;
     let name = format!("Node {n}");
     let value = serde_json::to_value(&spec).map_err(err)?;
-    Ok(view(store.create_node(&project, &name, Some(&archetype), at, &value).await.map_err(err)?))
+    Ok(view(store.create_node(project, &name, Some(archetype), at, &value).await.map_err(err)?))
+}
+
+/// What a node of this platform stands on at `at` [m]: the roof of the OSM building there for a
+/// mast (9 m when OSM has no height), the ground for vehicles and aircraft.
+pub(crate) async fn mount_at(store: &bp_store::Store, project: &str, platform: PlatformKind, at: LonLat) -> Result<f64, String> {
+    if platform != PlatformKind::Mast {
+        return Ok(0.0);
+    }
+    Ok(store.building_height_at(project, at).await.map_err(err)?.unwrap_or(0.0))
+}
+
+/// Height of the OSM building under a point [m], if any (for "from building" in Properties).
+#[tauri::command]
+pub async fn building_height_at(state: tauri::State<'_, AppState>, project: String, lon: f64, lat: f64) -> Result<Option<f64>, String> {
+    state.store().await?.building_height_at(&project, LonLat { lon, lat }).await.map_err(err)
 }
 
 /// Replace a node's name and/or specification. An invalid specification is rejected with every
@@ -100,8 +124,17 @@ pub async fn update_node(state: tauri::State<'_, AppState>, id: String, name: Op
 pub async fn move_node(state: tauri::State<'_, AppState>, id: String, lon: f64, lat: f64) -> Result<NodeView, String> {
     let store = state.store().await?;
     let project = store.project_of_node(&id).await.map_err(err)?;
-    check_inside(&state, &project, LonLat { lon, lat }).await?;
-    Ok(view(store.update_node(&id, None, None, Some(LonLat { lon, lat })).await.map_err(err)?))
+    let at = LonLat { lon, lat };
+    check_inside(&state, &project, at).await?;
+    // The node stands on whatever is under its new position: onto a roof, or down to the ground.
+    let spec = match serde_json::from_value::<Node>(store.get_node(&id).await.map_err(err)?.spec) {
+        Ok(mut spec) => {
+            spec.mount_m = mount_at(store, &project, spec.platform, at).await?;
+            Some(serde_json::to_value(&spec).map_err(err)?)
+        }
+        Err(_) => None, // unreadable: move it and leave the specification as it is
+    };
+    Ok(view(store.update_node(&id, None, spec.as_ref(), Some(at)).await.map_err(err)?))
 }
 
 #[tauri::command]
@@ -305,15 +338,19 @@ const NOISE_FIGURE_DB: f64 = 6.0;
 
 /// Enabled radios of the stored nodes whose channels overlap the band (all radios without one).
 /// Each carries the share of its power that falls inside the band (RF-003).
-fn select_radios(nodes: &[RfNode], s: &CoverageSettings) -> Result<(Vec<TxRadio>, Vec<String>), String> {
+/// `mounts` holds the structure under each dragged node at its override position.
+fn select_radios(nodes: &[RfNode], s: &CoverageSettings, mounts: &BTreeMap<String, f64>) -> Result<(Vec<TxRadio>, Vec<String>), String> {
     if !matches!(s.product.as_str(), "rss" | "total" | "sinr" | "jamming") {
         return Err(format!("unknown product {}", s.product));
     }
     let mut txs = Vec::new();
     let mut warnings = Vec::new();
     for n in nodes {
-        let spec: Node = serde_json::from_value(n.spec.clone()).map_err(|e| format!("{}: {e}", n.name))?;
+        let mut spec: Node = serde_json::from_value(n.spec.clone()).map_err(|e| format!("{}: {e}", n.name))?;
         let at = s.overrides.iter().find(|o| o.node == n.id).map_or(n.position, |o| LonLat { lon: o.lon, lat: o.lat });
+        if let Some(m) = mounts.get(&n.id) {
+            spec.mount_m = *m;
+        }
         for r in spec.radios.iter().filter(|r| r.enabled) {
             let in_band_db = match s.band_mhz {
                 Some((lo, hi)) => {
@@ -331,7 +368,7 @@ fn select_radios(nodes: &[RfNode], s: &CoverageSettings) -> Result<(Vec<TxRadio>
             {
                 warnings.push(format!("{} / {}: sector modelled with Sionna's 65° TR 38.901 element, not {beamwidth_deg}°", n.name, r.name));
             }
-            txs.push(TxRadio { radio: r.clone(), at, height_agl_m: spec.height_agl_m, in_band_db });
+            txs.push(TxRadio { radio: r.clone(), at, height_agl_m: spec.antenna_agl_m(), in_band_db });
         }
     }
     let comms = txs.iter().filter(|t| t.radio.function == Function::Comms).count();
@@ -524,7 +561,15 @@ pub async fn coverage(
     }
     let p = store.get_project(&project).await.map_err(err)?.ok_or("no such project")?;
     let nodes = store.list_nodes(&project).await.map_err(err)?;
-    let (txs, mut warnings) = select_radios(&nodes, s)?;
+    // A dragged node stands on whatever is under the cursor, as it will once dropped.
+    let mut mounts = BTreeMap::new();
+    for o in &s.overrides {
+        let Some(n) = nodes.iter().find(|n| n.id == o.node) else { continue };
+        if let Ok(spec) = serde_json::from_value::<Node>(n.spec.clone()) {
+            mounts.insert(n.id.clone(), mount_at(store, &project, spec.platform, LonLat { lon: o.lon, lat: o.lat }).await?);
+        }
+    }
+    let (txs, mut warnings) = select_radios(&nodes, s, &mounts)?;
     let (sw, sh) = bp_geo::extent::bbox_size_km(p.bbox);
     let rx_h = s.rx_height_m;
     let band_bw = s.band_mhz.map_or_else(|| txs.iter().map(|t| t.radio.bandwidth_mhz).fold(0.0, f64::max), |(lo, hi)| hi - lo);
@@ -748,14 +793,15 @@ pub async fn preview_node(
     let store = state.store().await?;
     let p = store.get_project(&project).await.map_err(err)?.ok_or("no such project")?;
     let dem = state.dem(&project).await?.ok_or("terrain not loaded")?;
-    let spec = bp_world::archetype(&archetype).ok_or_else(|| format!("unknown archetype {archetype}"))?;
+    let mut spec = bp_world::archetype(&archetype).ok_or_else(|| format!("unknown archetype {archetype}"))?;
     let comms = spec.radios.iter().any(|r| r.enabled && r.function == Function::Comms);
     let at = LonLat { lon, lat };
+    spec.mount_m = mount_at(store, &project, spec.platform, at).await?;
     let txs: Vec<TxRadio> = spec
         .radios
         .iter()
         .filter(|r| r.enabled && (r.function == Function::Comms) == comms)
-        .map(|r| TxRadio { radio: r.clone(), at, height_agl_m: spec.height_agl_m, in_band_db: 0.0 })
+        .map(|r| TxRadio { radio: r.clone(), at, height_agl_m: spec.antenna_agl_m(), in_band_db: 0.0 })
         .collect();
     let (bgrid, _) = building_raster(store, &state.buildings, &dem, &project, p.bbox).await?;
     let raster = bp_rf::Raster::over(p.bbox, 1.0, 110); // ~110 cells a side: fast

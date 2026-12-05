@@ -20,7 +20,7 @@
   let editError = $state<string | null>(null)
   let roleError = $state<string | null>(null)
 
-  const roleOf = (l: UserLayer): Role => (l.kind === 'aoi' || l.kind === 'asset' ? l.kind : 'plain')
+  const roleOf = (l: UserLayer): Role => (l.kind === 'aoi' || l.kind === 'asset' || l.kind === 'launch' ? l.kind : 'plain')
 
   /** A role or buffer change waiting for confirmation, because it would replace a hand-edited keep-out zone. */
   let pendingRole = $state<{ layerId: string; role: Role; buffer: number } | null>(null)
@@ -30,6 +30,7 @@
   async function applyRole(l: UserLayer, role: Role, buffer: number, force = false) {
     roleError = null
     pendingRole = null
+    if (role === 'launch') buffer = 0 // a launch site has no keep-out zone
     if (!Number.isFinite(buffer) || buffer < 0 || buffer > 10000) {
       roleRev++
       return void (roleError = 'Buffer must be 0 to 10 000 m.')
@@ -82,9 +83,12 @@
         <option value="plain">Plain layer</option>
         <option value="aoi">Area of interest (needs signal)</option>
         <option value="asset">Important asset (to protect)</option>
+        <option value="launch">Drone launch site (red drones start here)</option>
       </select>
     </label>
-    {#if roleOf(l) !== 'plain'}
+    {#if roleOf(l) === 'launch'}
+      <p class="hint">Simulation waves set to launch sites start here (a drawn area launches from its middle). It must be inside the site; for threats from outside, use a threat direction.</p>
+    {:else if roleOf(l) !== 'plain'}
       <label class="field">Keep-out buffer (m)
         <input type="number" min="0" max="10000" step="1" value={l.buffer_m}
           onchange={(e) => applyRole(l, roleOf(l), Number((e.target as HTMLInputElement).value))} />
@@ -152,7 +156,7 @@
       </table>
     {:else if layer?.user}
       {@const u = layer.user}
-      <h3>{({ drawn: 'Drawn layer', imported: 'Imported layer', aoi: 'Area of interest', asset: 'Important asset' })[u.kind]}</h3>
+      <h3>{({ drawn: 'Drawn layer', imported: 'Imported layer', aoi: 'Area of interest', asset: 'Important asset', launch: 'Drone launch site' })[u.kind]}</h3>
       <label class="field">Name
         <input value={u.name} onchange={(e) => patchUserLayer(u.id, { name: (e.target as HTMLInputElement).value })} />
       </label>

@@ -46,6 +46,12 @@ pub fn glo30_tiles(b: BBox) -> Vec<DemTile> {
     out
 }
 
+/// The EGM2008 geoid grid, 2.5' (NGA, public domain), as the GeoTIFF the PROJ project publishes
+/// (about 80 MB, fetched once and cached). `BP_GEOID_URL` overrides it (ADR-0015).
+pub fn egm2008_url() -> String {
+    std::env::var("BP_GEOID_URL").unwrap_or_else(|_| "https://cdn.proj.org/us_nga_egm08_25.tif".into())
+}
+
 // ---------------------------------------------------------------- OSM vectors (Overpass)
 
 /// Public Overpass instances, tried in order. The main instance is often overloaded (502/504/429).

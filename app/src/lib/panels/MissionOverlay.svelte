@@ -1,12 +1,13 @@
 <script lang="ts">
   // Bottom-left map overlay: areas of interest (add, keep-out buffer, reshape) and the placement
-  // optimiser's setup, run and results.
+  // optimiser's and the drone-wave simulation's setup, run and results.
   import { app } from '../stores/app.svelte'
   import { features, hasEditedZone, patchUserLayer, regenerateZone, removeUserLayer, setRole, zoneOf } from '../stores/features.svelte'
   import { computeVisibleBands } from '../stores/assets.svelte'
   import { cancelEdit, saveEdit, startEdit } from '../map/controller'
   import type { UserFeature, UserLayer } from '../types'
   import OptimisePanel from './OptimisePanel.svelte'
+  import SimulatePanel from './SimulatePanel.svelte'
 
   const addAoiHint = 'Click + Add AoI, then click on the map to add vertices; double-click or Enter to finish.'
 
@@ -165,6 +166,7 @@
     {/if}
 
     <OptimisePanel />
+    <SimulatePanel />
   </div>
 {/if}
 

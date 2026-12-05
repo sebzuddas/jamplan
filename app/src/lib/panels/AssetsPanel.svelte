@@ -1,22 +1,38 @@
 <script lang="ts">
   import { app } from '../stores/app.svelte'
   import { assets, bandsOf, refreshEngine, removeNode, saveNode, selectBand } from '../stores/assets.svelte'
+  import { buildingHeightAt } from '../ipc'
   import type { NodeSpec, Radio, RfNode, Role } from '../types'
 
   let open = $state({ nodes: true })
   /** Working copy of the open node, edited in place and saved explicitly. */
-  let draft = $state<{ id: string; name: string; spec: NodeSpec } | null>(null)
+  /** `storedMount` is the mount last read from the store: moving a node changes it there. */
+  let draft = $state<{ id: string; name: string; spec: NodeSpec; storedMount: number } | null>(null)
 
   $effect(() => {
     const id = assets.openNode
     const n = assets.nodes.find((x) => x.id === id)
     if (!n) return void (draft = null)
+    const mount = n.spec.mount_m ?? 0
     if (draft?.id !== n.id) {
-      draft = { id: n.id, name: n.name, spec: structuredClone($state.snapshot(n.spec)) }
+      const spec = structuredClone($state.snapshot(n.spec))
+      spec.mount_m ??= 0
+      draft = { id: n.id, name: n.name, spec, storedMount: mount }
       assets.editProblems = []
       assets.openRadio = null
+    } else if (draft.storedMount !== mount) {
+      // The node was moved onto or off a building: follow it.
+      draft.spec.mount_m = mount
+      draft.storedMount = mount
     }
   })
+
+  /** Set the mount to the OSM building under the node (0 off buildings). */
+  async function mountFromBuilding(n: RfNode) {
+    if (!draft || !app.project) return
+    const h = await buildingHeightAt(app.project.id, n.position.lon, n.position.lat).catch(() => null)
+    if (draft?.id === n.id) draft.spec.mount_m = h ?? 0
+  }
 
   const ROLES: [Role, string][] = [
     ['provide_c2', 'Provide C2'], ['provide_data', 'Provide data/video'], ['provide_relay', 'Provide relay/backhaul'],
@@ -111,7 +127,7 @@
             <button class="nrow" onclick={() => toggleNode(n)}>
               <i class="dot {n.spec.radios.some((r) => r.enabled && r.function === 'jam') ? (n.spec.radios.some((r) => r.enabled && r.function === 'comms') ? 'mixed' : 'jam') : 'comms'}"></i>
               <span class="nname">{n.name}</span>
-              <small>{enabledCount(n)}/{n.spec.radios.length} on · {n.draw_w?.toFixed(0) ?? '?'} / {n.spec.power_budget_w} W</small>
+              <small>{enabledCount(n)}/{n.spec.radios.length} on · {n.draw_w?.toFixed(0) ?? '?'} / {n.spec.power_budget_w} W{#if n.spec.mount_m > 0} · {n.spec.mount_m.toFixed(0)} m roof{/if}</small>
               {#if n.problems.length}<b class="warn" title={n.problems.join('\n')}>!</b>{/if}
             </button>
             {#if assets.openNode === n.id && draft?.id === n.id}
@@ -122,8 +138,14 @@
                   <label>Platform
                     <select bind:value={d.platform}><option value="mast">Mast</option><option value="vehicle">Vehicle</option><option value="airborne">Airborne</option></select>
                   </label>
-                  <label>Height AGL (m) <input type="number" step="0.5" bind:value={d.height_agl_m} /></label>
-                  <label>Max height (m) <input type="number" step="0.5" bind:value={d.max_height_m} /></label>
+                  <label title="Radio height above the platform's base (ground or roof)">Mast (m) <input type="number" step="0.5" bind:value={d.height_agl_m} /></label>
+                  <label title="Highest mast the platform carries (JAM-014)">Max mast (m) <input type="number" step="0.5" bind:value={d.max_height_m} /></label>
+                  <label title="Structure the node stands on, such as a roof; 0 on the ground. Set from the OSM building when a mast is placed or moved (9 m if OSM has no height)">Mount / roof (m)
+                    <input type="number" step="0.5" min="0" bind:value={d.mount_m} /></label>
+                  <div class="agl">
+                    <small>Antenna <b>{((d.mount_m ?? 0) + d.height_agl_m).toFixed(1)} m</b> above ground</small>
+                    <button class="link" onclick={() => mountFromBuilding(n)} title="Use the height of the OSM building under the node">from building</button>
+                  </div>
                   <label>Power budget (W) <input type="number" step="10" bind:value={d.power_budget_w} /></label>
                   <label>Overhead (W) <input type="number" step="5" bind:value={d.overhead_w} /></label>
                 </div>
@@ -225,6 +247,7 @@
   .warn { color: #ff6b6b; }
   .editor { padding: 0 6px 6px; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; margin: 4px 0; }
+  .agl { display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; font-size: 12px; }
   .grid label { display: flex; flex-direction: column; gap: 2px; color: var(--muted); font-size: 11px; }
   .radios { display: flex; flex-direction: column; gap: 3px; margin: 6px 0; }
   .radio { border: 1px solid #303237; border-radius: 3px; padding: 2px 4px; }

@@ -77,6 +77,56 @@ impl Store {
         Ok(())
     }
 
+    /// Replace the project's geoid raster with a clip of the global EGM2008 grid (GeoTIFF bytes,
+    /// decoded by PostGIS's GDAL) to `clip` plus a margin of two grid cells, so bilinear
+    /// interpolation works up to the edge.
+    pub async fn replace_geoid(&self, project: &str, clip: BBox, grid: &[u8]) -> anyhow::Result<()> {
+        let m = 0.1; // degrees: > two 2.5' cells
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("SET LOCAL postgis.gdal_enabled_drivers = 'GTiff'").execute(&mut *tx).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))").bind(project).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM raster_layer WHERE project_id::text = $1 AND kind = 'geoid'").bind(project).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO raster_layer (project_id, kind, source, rast)
+             SELECT $1::uuid, 'geoid', 'EGM2008 2.5'' (NGA, via PROJ)', ST_Clip(ST_FromGDALRaster($2, 4326), ST_MakeEnvelope($3, $4, $5, $6, 4326), true)",
+        )
+        .bind(project)
+        .bind(grid)
+        .bind(clip.west - m)
+        .bind(clip.south - m)
+        .bind(clip.east + m)
+        .bind(clip.north + m)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether the project has a geoid raster (projects whose terrain predates ADR-0015 do not).
+    pub async fn has_geoid(&self, project: &str) -> anyhow::Result<bool> {
+        Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM raster_layer WHERE project_id::text = $1 AND kind = 'geoid')")
+            .bind(project)
+            .fetch_one(self.pool())
+            .await?)
+    }
+
+    /// EGM2008 geoid undulation N at a point [m] (bilinear), or `None` when the project has no
+    /// geoid raster there. Height above the ellipsoid = height above mean sea level + N.
+    pub async fn geoid_undulation(&self, project: &str, at: bp_geo::LonLat) -> anyhow::Result<Option<f64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT ST_Value(rast, 1, ST_SetSRID(ST_MakePoint($2, $3), 4326), true, 'bilinear')
+             FROM raster_layer
+             WHERE project_id::text = $1 AND kind = 'geoid' AND ST_Intersects(rast, ST_SetSRID(ST_MakePoint($2, $3), 4326))
+             LIMIT 1",
+        )
+        .bind(project)
+        .bind(at.lon)
+        .bind(at.lat)
+        .fetch_optional(self.pool())
+        .await?
+        .flatten())
+    }
+
     /// Load the project's DEM into memory, or `None` if it has not been fetched.
     pub async fn load_dem(&self, project: &str) -> anyhow::Result<Option<Dem>> {
         type Row = (String, f64, f64, f64, f64, i32, i32, Vec<Option<f32>>);

@@ -51,8 +51,17 @@ export const app = $state({
   coverage: null as number | null,
   /** Last user-facing error from a map action, shown in the status bar. */
   notice: null as string | null,
+  /** Result of an import or export, shown over the map until dismissed (successes fade). */
+  toast: null as null | { text: string; ok: boolean; at: number },
   /** The area being drawn with the area tool becomes a new area of interest. */
   drawingAoi: false,
+  /** The point placed with the point tool becomes a drone launch site. */
+  drawingLaunch: false,
   /** Polygon being reshaped with the vertex editor (2D, Select tool). */
   editing: null as EditTarget | null,
 })
+
+/** Show the outcome of an action over the map. */
+export function toast(text: string, ok = true) {
+  app.toast = { text, ok, at: Date.now() }
+}

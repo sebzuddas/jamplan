@@ -28,7 +28,7 @@ export interface GroupNode {
   collapsed: boolean
   children: LayerNode[]
   /** Groups whose children are user layers of this kind. */
-  dynamic?: 'drawn' | 'imported' | 'aoi' | 'asset'
+  dynamic?: 'drawn' | 'imported' | 'aoi' | 'asset' | 'launch'
 }
 
 const L = (id: string, name: string, extra: Partial<LayerNode> = {}): LayerNode => ({
@@ -43,6 +43,7 @@ function defaultTree(): GroupNode[] {
     // Mission layers: drawn or imported layers given a role; they drive the simulation.
     { id: 'g-aoi', name: 'Areas of interest', visible: true, collapsed: false, children: [], dynamic: 'aoi' },
     { id: 'g-asset', name: 'Important assets', visible: true, collapsed: false, children: [], dynamic: 'asset' },
+    { id: 'g-launch', name: 'Drone launch sites', visible: true, collapsed: false, children: [], dynamic: 'launch' },
     { id: 'g-drawn', name: 'Drawn', visible: true, collapsed: false, children: [], dynamic: 'drawn' },
     { id: 'g-imported', name: 'Imported', visible: true, collapsed: false, children: [], dynamic: 'imported' },
     { id: 'g-site', name: 'Site', visible: true, collapsed: false, children: [

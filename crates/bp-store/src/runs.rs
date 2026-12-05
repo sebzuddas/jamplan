@@ -98,22 +98,24 @@ impl Store {
         Ok(())
     }
 
-    /// Runs that are still `running` (for example after a crash) become `failed`.
-    pub async fn fail_unfinished_runs(&self, project: &str) -> anyhow::Result<()> {
+    /// Runs of one kind that are still `running` (for example after a crash) become `failed`.
+    pub async fn fail_unfinished_runs(&self, project: &str, kind: &str) -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE run r SET status = 'failed', error = 'interrupted', finished_at = now()
-             FROM experiment e WHERE e.id = r.experiment_id AND e.project_id::text = $1 AND r.status = 'running'",
+             FROM experiment e WHERE e.id = r.experiment_id AND e.project_id::text = $1 AND e.kind = $2 AND r.status = 'running'",
         )
         .bind(project)
+        .bind(kind)
         .execute(self.pool())
         .await?;
         Ok(())
     }
 
-    /// The project's runs, newest first.
-    pub async fn list_runs(&self, project: &str) -> anyhow::Result<Vec<RunSummary>> {
-        let rows: Vec<RunRow> = sqlx::query_as(&format!("{SELECT_RUN} WHERE e.project_id::text = $1 ORDER BY r.started_at DESC"))
+    /// The project's runs of one experiment kind (`placement`, `simulation`), newest first.
+    pub async fn list_runs(&self, project: &str, kind: &str) -> anyhow::Result<Vec<RunSummary>> {
+        let rows: Vec<RunRow> = sqlx::query_as(&format!("{SELECT_RUN} WHERE e.project_id::text = $1 AND e.kind = $2 ORDER BY r.started_at DESC"))
             .bind(project)
+            .bind(kind)
             .fetch_all(self.pool())
             .await?;
         Ok(rows.into_iter().map(from_row).collect())

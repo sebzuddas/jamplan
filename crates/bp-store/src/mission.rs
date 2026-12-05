@@ -34,6 +34,7 @@ pub struct Band {
 #[derive(Debug, Clone, Serialize)]
 pub struct MissionFeature {
     pub layer_id: String,
+    pub feature_id: String,
     pub layer: String,
     /// `aoi` or `asset`.
     pub kind: String,
@@ -48,7 +49,8 @@ impl Store {
     /// the layer was edited by hand, the change is refused unless `force` is set (the edits are
     /// then discarded). Setting the same role and buffer again changes nothing.
     pub async fn set_layer_role(&self, id: &str, kind: &str, buffer_m: f64, force: bool) -> anyhow::Result<()> {
-        anyhow::ensure!(matches!(kind, "drawn" | "imported" | "aoi" | "asset"), "unknown layer kind {kind}");
+        anyhow::ensure!(matches!(kind, "drawn" | "imported" | "aoi" | "asset" | "launch"), "unknown layer kind {kind}");
+        anyhow::ensure!(kind != "launch" || buffer_m == 0.0, "a launch site has no keep-out buffer");
         anyhow::ensure!(buffer_m.is_finite() && (0.0..=10_000.0).contains(&buffer_m), "buffer {buffer_m} m must be between 0 and 10 000 m");
         let mut tx = self.pool().begin().await?;
         let current: Option<(String, f64)> = sqlx::query_as("SELECT kind, buffer_m FROM user_layer WHERE id::text = $1 FOR UPDATE")
@@ -123,16 +125,16 @@ impl Store {
     }
 
     pub async fn mission_features(&self, project: &str) -> anyhow::Result<Vec<MissionFeature>> {
-        let rows: Vec<(String, String, String, String, String, f64)> = sqlx::query_as(
-            "SELECT l.id::text, l.name, l.kind, coalesce(nullif(f.name, ''), l.name), ST_AsGeoJSON(f.geom, 7), l.buffer_m
+        let rows: Vec<(String, String, String, String, String, String, f64)> = sqlx::query_as(
+            "SELECT l.id::text, f.id::text, l.name, l.kind, coalesce(nullif(f.name, ''), l.name), ST_AsGeoJSON(f.geom, 7), l.buffer_m
              FROM user_layer l JOIN user_feature f ON f.layer_id = l.id
-             WHERE l.project_id::text = $1 AND l.kind IN ('aoi', 'asset') ORDER BY l.sort, f.created_at",
+             WHERE l.project_id::text = $1 AND l.kind IN ('aoi', 'asset', 'launch') ORDER BY l.sort, f.created_at",
         )
         .bind(project)
         .fetch_all(self.pool())
         .await?;
         rows.into_iter()
-            .map(|(layer_id, layer, kind, name, g, buffer_m)| Ok(MissionFeature { layer_id, layer, kind, name, geometry: serde_json::from_str(&g)?, buffer_m }))
+            .map(|(layer_id, feature_id, layer, kind, name, g, buffer_m)| Ok(MissionFeature { layer_id, feature_id, layer, kind, name, geometry: serde_json::from_str(&g)?, buffer_m }))
             .collect()
     }
 

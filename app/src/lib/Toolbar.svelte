@@ -4,9 +4,37 @@
   import type { Tool } from './stores/app.svelte'
   import { importFile } from './stores/features.svelte'
   import { assets } from './stores/assets.svelte'
+  import { exportProject, exportRunLayout, exportSimSettings, importScenarioFile, importSettingsFile } from './stores/scenario.svelte'
+  import { opt } from './stores/opt.svelte'
 
   let fileInput: HTMLInputElement
+  let scenarioInput: HTMLInputElement
   let importing = $state(false)
+  let exporting = $state(false)
+  /** The open menu, if any. */
+  let menu = $state<null | 'import' | 'export'>(null)
+  /** What the scenario file picker is for. */
+  let scenarioMode: 'add' | 'replace' | 'settings' = 'add'
+  /** "Replace" needs a second click. */
+  let armReplace = $state(false)
+
+  const layoutRun = $derived(opt.runs.find((r) => r.id === opt.selected && r.result))
+
+  function open(m: 'import' | 'export') {
+    menu = menu === m ? null : m
+    armReplace = false
+  }
+
+  function pickScenario(mode: typeof scenarioMode) {
+    if (mode === 'replace' && !armReplace) {
+      armReplace = true
+      return
+    }
+    scenarioMode = mode
+    menu = null
+    armReplace = false
+    scenarioInput.click()
+  }
 
   async function onFiles(e: Event) {
     const input = e.target as HTMLInputElement
@@ -20,6 +48,34 @@
     } finally {
       importing = false
     }
+  }
+
+  async function onScenario(e: Event) {
+    const input = e.target as HTMLInputElement
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    importing = true
+    try {
+      if (scenarioMode === 'settings') await importSettingsFile(file)
+      else await importScenarioFile(file, scenarioMode === 'replace')
+    } finally {
+      importing = false
+    }
+  }
+
+  async function doExport(f: () => Promise<void>) {
+    menu = null
+    exporting = true
+    try {
+      await f()
+    } finally {
+      exporting = false
+    }
+  }
+
+  function onWindowClick(e: MouseEvent) {
+    if (menu && !(e.target as HTMLElement)?.closest?.('.menu')) menu = null
   }
 
   const TOOLS: { id: Tool; label: string; key: string; title: string }[] = [
@@ -49,16 +105,48 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onclick={onWindowClick} />
 
 <nav class="toolbar">
   <span class="brand">Bullet Proof</span>
   <button onclick={() => (app.dialog = 'new-site')}>New site…</button>
   <button onclick={() => (app.dialog = 'open-project')}>Open…</button>
-  <button onclick={() => fileInput.click()} disabled={!app.project || importing}
-    title="Import vector layers: GeoJSON, GeoPackage, zipped Shapefile, KML, GPX">{importing ? 'Importing…' : 'Import…'}</button>
+  <div class="menu">
+    <button onclick={() => open('import')} disabled={!app.project || importing} class:active={menu === 'import'}>{importing ? 'Importing…' : 'Import ▾'}</button>
+    {#if menu === 'import'}
+      <div class="drop" role="menu">
+        <button role="menuitem" onclick={() => { menu = null; fileInput.click() }}>
+          <b>Map layers…</b><small>GeoJSON, GeoPackage, zipped Shapefile, KML, GPX, CSV: shown as layers</small></button>
+        <hr />
+        <button role="menuitem" onclick={() => pickScenario('add')}>
+          <b>Scenario: add to this site…</b><small>RF nodes, areas, assets and launch sites are added; its simulation settings replace the Simulate panel's</small></button>
+        <button role="menuitem" class:danger={armReplace} onclick={() => pickScenario('replace')}>
+          {#if armReplace}<b>Click again to replace</b><small>This site's RF nodes, areas, assets and launch sites will be deleted first</small>
+          {:else}<b>Scenario: replace this site's…</b><small>Delete this site's RF nodes, areas, assets and launch sites, then import</small>{/if}</button>
+        <button role="menuitem" onclick={() => pickScenario('settings')}>
+          <b>Simulation settings only…</b><small>From a scenario document or a settings JSON; nothing is added to the map</small></button>
+      </div>
+    {/if}
+  </div>
   <input bind:this={fileInput} type="file" multiple hidden onchange={onFiles}
     accept=".geojson,.json,.gpkg,.zip,.kml,.kmz,.gpx,.shp,.csv" />
+  <input bind:this={scenarioInput} type="file" hidden onchange={onScenario} accept=".geojson,.json" />
+  <div class="menu">
+    <button onclick={() => open('export')} disabled={!app.project || exporting} class:active={menu === 'export'}>{exporting ? 'Exporting…' : 'Export ▾'}</button>
+    {#if menu === 'export'}
+      <div class="drop" role="menu">
+        <button role="menuitem" disabled={!assets.nodes.length} onclick={() => doExport(() => exportProject(true))}>
+          <b>RF node placement</b><small>{assets.nodes.length ? `${assets.nodes.length} node${assets.nodes.length === 1 ? '' : 's'}: position, heights and radio configuration (GeoJSON)` : 'No RF nodes on this site yet'}</small></button>
+        <button role="menuitem" disabled={!layoutRun} onclick={() => layoutRun && doExport(() => exportRunLayout(layoutRun.id))}>
+          <b>Optimised layout</b><small>{layoutRun ? 'The layout on the map, with your moves (GeoJSON)' : 'Select a finished optimiser run first'}</small></button>
+        <button role="menuitem" onclick={() => doExport(() => exportProject(false))}>
+          <b>Full scenario</b><small>Nodes, areas, assets, launch sites and simulation settings; runs headless with <code>bp simulate</code></small></button>
+        <hr />
+        <button role="menuitem" onclick={() => doExport(exportSimSettings)}>
+          <b>Simulation settings</b><small>The Simulate panel as JSON: for <code>bp export --settings</code> and batch params</small></button>
+      </div>
+    {/if}
+  </div>
   <button onclick={() => app.project && zoomToProject(app.project)} disabled={!app.project} title="Zoom to site (Z)">Zoom to site</button>
   <span class="sep"></span>
   <div class="seg" role="group" aria-label="Tools">
@@ -89,6 +177,17 @@
   .project { color: var(--muted); }
   .exag { display: flex; align-items: center; gap: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .exag input { width: 110px; }
+  .menu { position: relative; }
+  .menu > button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .drop { position: absolute; top: calc(100% + 4px); left: 0; z-index: 50; min-width: 330px; display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 4px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); }
+  .drop button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 4px; }
+  .drop button:hover:not(:disabled) { background: var(--accent); color: #fff; }
+  .drop button:hover:not(:disabled) small { color: #fff; }
+  .drop button:disabled { opacity: 0.5; }
+  .drop button.danger b { color: #ff6b6b; }
+  .drop small { color: var(--muted); font-size: 11px; white-space: normal; }
+  .drop hr { border: 0; border-top: 1px solid var(--border); margin: 4px 2px; width: auto; align-self: stretch; }
   .seg { display: flex; }
   .seg button { border-radius: 0; }
   .seg button:first-child { border-radius: 4px 0 0 4px; }
