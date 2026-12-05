@@ -9,6 +9,7 @@
   import RfAnalysisPanel from './lib/panels/RfAnalysisPanel.svelte'
   import MissionOverlay from './lib/panels/MissionOverlay.svelte'
   import ReplayBar from './lib/panels/ReplayBar.svelte'
+  import CrossSection from './lib/panels/CrossSection.svelte'
   import { assets, refreshEngine } from './lib/stores/assets.svelte'
   import { onRfProgress } from './lib/ipc'
   import NewSite from './lib/dialogs/NewSite.svelte'
@@ -60,7 +61,7 @@
 <div class="shell">
   <Toolbar />
   <aside class="left"><LayersPanel /></aside>
-  <main class="canvas"><MapView /><MissionOverlay /><ReplayBar /><Toast /></main>
+  <main class="canvas"><MapView /><MissionOverlay /><CrossSection /><ReplayBar /><Toast /></main>
   <aside class="right">
     <div class="props"><PropertiesPanel /></div>
     <div class="assets"><AssetsPanel /></div>

@@ -57,6 +57,8 @@ export const app = $state({
   drawingAoi: false,
   /** The point placed with the point tool becomes a drone launch site. */
   drawingLaunch: false,
+  /** The line drawn with the line tool becomes a vertical cross-section. */
+  drawingSection: false,
   /** Polygon being reshaped with the vertex editor (2D, Select tool). */
   editing: null as EditTarget | null,
 })

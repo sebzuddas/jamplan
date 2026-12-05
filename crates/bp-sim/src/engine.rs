@@ -113,11 +113,13 @@ pub struct Scenario {
     pub rf_hz: f64,
     /// Operator antenna height above ground [m].
     pub operator_agl_m: f64,
+    /// User-set excess loss on every path (VIEW-008), applied to every link and jammer.
+    pub attenuation: bp_rf::Excess,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Self { waves: vec![Wave::default()], standoff_m: 100.0, wind_m_s: 0.0, wind_from_deg: 270.0, duration_s: 600.0, physics_hz: 20.0, rf_hz: 2.0, operator_agl_m: 2.0 }
+        Self { waves: vec![Wave::default()], standoff_m: 100.0, wind_m_s: 0.0, wind_from_deg: 270.0, duration_s: 600.0, physics_hz: 20.0, rf_hz: 2.0, operator_agl_m: 2.0, attenuation: bp_rf::Excess::default() }
     }
 }
 
@@ -129,6 +131,9 @@ impl Scenario {
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
     pub fn problems(&self) -> Vec<String> {
         let mut p = Vec::new();
+        if let Some(e) = self.attenuation.problem() {
+            p.push(e);
+        }
         let n: usize = self.waves.iter().flat_map(|w| &w.groups).map(|g| g.count).sum();
         if !(1..=MAX_DRONES).contains(&n) {
             p.push(format!("a scenario has 1 to {MAX_DRONES} drones, not {n}"));
@@ -534,6 +539,7 @@ impl<'a> Sim<'a> {
         let n = locals.len() as f64;
         let centre = Vec2 { x: locals.iter().map(|l| l.aim.x).sum::<f64>() / n, y: locals.iter().map(|l| l.aim.y).sum::<f64>() / n };
         let wave_sites = wave_sites_ll.iter().map(|ss| ss.iter().map(|p| frame.to_local(*p)).collect()).collect();
+        let surface = surface.with_excess(scenario.attenuation);
         Ok(Self { surface, frame, targets: locals, centre, jammers, scenario, profiles: used, plan, wave_sites })
     }
 

@@ -2,8 +2,9 @@
 import { createBand, deleteBand, listBands } from '../ipc'
 import type { Product, StoredBand } from '../types'
 import { computeCoverage, previewNode, createNode, deleteNode, engineStatus, listArchetypes, listNodes, moveNode, updateNode } from '../ipc'
-import type { Archetype, CoverageResult, CoverageSettings, EngineHealth, NodeSpec, Preview, RfNode } from '../types'
+import type { Archetype, CoverageResult, CoverageSettings, EngineHealth, JsLink, LonLat, NodeSpec, Preview, RfNode } from '../types'
 import { app } from './app.svelte'
+import { features } from './features.svelte'
 import { tree, type LayerNode } from './layers.svelte'
 
 export interface Band {
@@ -53,11 +54,91 @@ export const assets = $state({
   settings: {
     engine: 'quick', product: 'rss', rx_height_m: 1.5, cell_m: null, threshold_dbm: -90,
     max_depth: 2, samples_per_tx: 2_000_000, diffraction: true, seed: 42,
+    rx_datum: 'agl', attenuation: { flat_db: 0, db_per_km: 0 }, js_link: null,
   } as CoverageSettings,
+  /** Z slider step [m] for [ and ] (VIEW-009). */
+  zStep: 10,
+  /** Which attenuation the slider sets: a flat loss or a specific attenuation per km (VIEW-008). */
+  attMode: 'flat' as 'flat' | 'per_km',
+  /** J/S map: launch site feature, drone profile and the link on the drone. */
+  js: { site: null as string | null, profile: 'fpv-a0', role: 'command' as 'command' | 'gnss', threshold: null as number | null },
+  /** Bumped on every node change; cached levels from before are dropped. */
+  nodesRev: 0,
+  /** Lowest and highest terrain over the site [m AMSL], from the last map. */
+  ground: null as [number, number] | null,
 })
+
+// ---- per-level cache (VIEW-009): scrolling back through Z levels is immediate
+
+const CACHE_MAX = 40
+const levelCache = new Map<string, CoverageResult>()
+
+function nodesChanged() {
+  assets.nodesRev++
+  levelCache.clear()
+}
+
+function cacheKey(key: string, settings: CoverageSettings) {
+  return JSON.stringify([key, assets.nodesRev, settings.product, settings.band_mhz, settings.rx_datum, settings.rx_height_m,
+    settings.attenuation, settings.threshold_dbm, settings.cell_m, settings.js_link])
+}
+
+function remember(k: string, r: CoverageResult) {
+  levelCache.delete(k)
+  levelCache.set(k, r)
+  while (levelCache.size > CACHE_MAX) levelCache.delete(levelCache.keys().next().value!)
+}
+
+/** Launch sites of the project: point (or area centre) of each feature in a launch-role layer. */
+export function launchSites(): { id: string; name: string; at: LonLat }[] {
+  const layers = new Set(features.layers.filter((l) => l.kind === 'launch').map((l) => l.id))
+  return features.list
+    .filter((f) => layers.has(f.layer_id))
+    .map((f) => {
+      const g = f.geometry
+      const pts: number[][] = g.type === 'Point' ? [g.coordinates] : g.type === 'Polygon' ? g.coordinates[0] : g.type === 'MultiPolygon' ? g.coordinates[0][0]
+        : g.type === 'LineString' || g.type === 'MultiPoint' ? g.coordinates : g.coordinates[0]
+      const at = { lon: pts.reduce((s, p) => s + p[0], 0) / pts.length, lat: pts.reduce((s, p) => s + p[1], 0) / pts.length }
+      return { id: f.id, name: f.name, at }
+    })
+}
+
+/** The J/S link from the panel's choices, or null when no launch site is chosen. */
+export function jsLink(): JsLink | null {
+  const sites = launchSites()
+  const site = sites.find((s) => s.id === assets.js.site) ?? sites[0]
+  return site ? { launch: site.at, profile: assets.js.profile, role: assets.js.role } : null
+}
+
+/** Range of the Z slider for the current datum [m]. AMSL spans the site's ground up to 500 m above it. */
+export function zRange(): [number, number] {
+  if (assets.settings.rx_datum === 'agl') return [0, 500]
+  const [g0, g1] = assets.ground ?? [0, 0]
+  return [Math.floor(g0 / 10) * 10, Math.ceil((g1 + 500) / 10) * 10]
+}
+
+/** Move the receiver height by one step up (+1) or down (−1) and recompute (cached levels are instant). */
+export function stepZ(dir: 1 | -1) {
+  const [lo, hi] = zRange()
+  const z = Math.min(hi, Math.max(lo, Math.round((assets.settings.rx_height_m + dir * assets.zStep) * 10) / 10))
+  if (z === assets.settings.rx_height_m) return
+  assets.settings.rx_height_m = z
+  computeVisibleBands()
+}
+
+/** Switch the receiver datum, keeping roughly the same height in the air. */
+export function setDatum(d: 'agl' | 'amsl') {
+  const s = assets.settings
+  if (s.rx_datum === d) return
+  const ground = assets.ground ? (assets.ground[0] + assets.ground[1]) / 2 : 0
+  s.rx_height_m = Math.round(d === 'amsl' ? s.rx_height_m + ground : Math.min(500, Math.max(0, s.rx_height_m - ground)))
+  s.rx_datum = d
+  computeVisibleBands()
+}
 
 export async function loadAssets(project: string | null) {
   assets.nodes = project ? await listNodes(project) : []
+  nodesChanged()
   assets.customBands = project ? await listBands(project).catch(() => []) : []
   assets.bands = {}
   assets.activeBand = null
@@ -84,6 +165,7 @@ export async function placeNode(lon: number, lat: number) {
   try {
     const n = await createNode(p.id, assets.placing, lon, lat)
     assets.nodes.push(n)
+    nodesChanged()
     assets.openNode = n.id
     app.notice = null
     autoCoverage()
@@ -100,6 +182,7 @@ function replace(n: RfNode) {
 export async function relocateNode(id: string, lon: number, lat: number) {
   try {
     replace(await moveNode(id, lon, lat))
+    nodesChanged()
     app.notice = null
     autoCoverage()
   } catch (e) {
@@ -112,6 +195,7 @@ export async function relocateNode(id: string, lon: number, lat: number) {
 export async function saveNode(id: string, patch: { name?: string; spec?: NodeSpec }) {
   try {
     replace(await updateNode(id, patch))
+    nodesChanged()
     assets.editProblems = []
     autoCoverage()
     return true
@@ -124,6 +208,7 @@ export async function saveNode(id: string, patch: { name?: string; spec?: NodeSp
 export async function removeNode(id: string) {
   await deleteNode(id)
   assets.nodes = assets.nodes.filter((n) => n.id !== id)
+  nodesChanged()
   if (assets.openNode === id) assets.openNode = null
   autoCoverage()
 }
@@ -210,7 +295,7 @@ export function syncBandLayers() {
     const prev = old.get(b.key)
     const st = (assets.bands[b.key] ??= { product: b.comms ? 'rss' : 'jamming', result: null, computing: false, error: null, engine: 'quick' })
     if ((st.product === 'rss' || st.product === 'sinr') && !b.comms && b.jam) st.product = 'jamming'
-    if (st.product === 'jamming' && !b.jam && b.comms) st.product = 'rss'
+    if ((st.product === 'jamming' || st.product === 'js') && !b.jam && b.comms) st.product = 'rss'
     return prev ?? { id: b.key, name: `Coverage · ${b.label}`, visible: b.key === assets.activeBand, opacity: 0.7, status: 'empty' as const }
   })
   for (const l of layers) {
@@ -252,9 +337,12 @@ export async function computeBand(key: string, overrides: NodeAt[] = [], engine:
   st.computing = true
   syncBandLayers()
   try {
-    const s = $state.snapshot(assets.settings)
-    const threshold_dbm = st.product === 'sinr' ? assets.sinrThreshold : s.threshold_dbm
-    st.result = await computeCoverage(p.id, { ...s, threshold_dbm, engine, product: st.product, band_mhz: [b.lo, b.hi], overrides, key })
+    const settings = bandSettings(key, st.product, overrides, engine)
+    if (!settings) throw new Error('add a drone launch site (Simulate panel) to map J/S against a drone link')
+    const cached = !overrides.length && engine === 'quick' ? levelCache.get(cacheKey(key, settings)) : undefined
+    st.result = cached ?? (await computeCoverage(p.id, settings))
+    if (!overrides.length && engine === 'quick') remember(cacheKey(key, settings), st.result)
+    if (st.result.ground_m) assets.ground = st.result.ground_m
     st.engine = engine
     st.error = null
   } catch (e) {
@@ -266,6 +354,17 @@ export async function computeBand(key: string, overrides: NodeAt[] = [], engine:
     syncBandLayers()
     if (next) void computeBand(key, next)
   }
+}
+
+/** The settings a band's map is computed with: the panel's settings, the band and its product. */
+export function bandSettings(key: string, product: Product, overrides: NodeAt[] = [], engine: 'quick' | 'sionna' = 'quick'): CoverageSettings | null {
+  const b = bandsOf(assets.nodes).find((x) => x.key === key)
+  if (!b) return null
+  const s = $state.snapshot(assets.settings) as CoverageSettings
+  const js = product === 'js' ? jsLink() : null
+  if (product === 'js' && !js) return null
+  const threshold_dbm = product === 'sinr' ? assets.sinrThreshold : product === 'js' ? (assets.js.threshold ?? 0) : s.threshold_dbm
+  return { ...s, threshold_dbm, engine, product, band_mhz: [b.lo, b.hi], overrides, key, js_link: js }
 }
 
 /** Recompute every visible band layer (after node changes). */
@@ -280,7 +379,7 @@ export function dragPreview(id: string, lon: number, lat: number) {
   computeVisibleBands([{ node: id, lon, lat }])
 }
 
-export const PRODUCT_SHORT: Record<Product, string> = { rss: 'signal', total: 'total power', sinr: 'SINR', jamming: 'jamming' }
+export const PRODUCT_SHORT: Record<Product, string> = { rss: 'signal', total: 'total power', sinr: 'SINR', jamming: 'jamming', js: 'J/S' }
 
 /** Add a user-defined analysis band and analyse it. */
 export async function addCustomBand(name: string, lo: number, hi: number) {

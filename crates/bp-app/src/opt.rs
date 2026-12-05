@@ -32,6 +32,9 @@ pub struct OptSettings {
     pub pso: Pso,
     #[serde(default)]
     pub siting: SitingSettings,
+    /// User-set excess loss on every path (VIEW-008), recorded with the run.
+    #[serde(default)]
+    pub attenuation: bp_rf::Excess,
 }
 
 /// How sites are judged beyond coverage (OPT-020).
@@ -68,6 +71,9 @@ impl OptSettings {
         }
         if !(0.0..=500.0).contains(&self.rx_height_m) {
             p.push(format!("receiver height {} m must be 0 to 500 m", self.rx_height_m));
+        }
+        if let Some(e) = self.attenuation.problem() {
+            p.push(e);
         }
         let s = &self.siting;
         if !(0.0..=1.0).contains(&s.power_weight) || !(0.0..=1.0).contains(&s.tree_penalty) {
@@ -245,6 +251,7 @@ pub async fn run_placement(
             ["Roofs", if settings.siting.use_roofs { "a node on a building stands on its roof: antenna height = radio height + building height (OSM, 9 m if unknown)" } else { "not used: nodes stand on the ground" }],
             ["Coverage", "fraction of reception points inside the areas of interest where the strongest node meets the threshold (OPT-016)"],
             ["Propagation", "Quick model: free space + single knife-edge over the GLO-30 terrain profile, k = 4/3; buildings are not included"],
+            ["Excess loss", settings.attenuation.describe()],
             ["Fidelity", "Planning (fast screening); indicative, not calibrated"],
         ],
     });
@@ -303,6 +310,7 @@ async fn build_spec(store: &bp_store::Store, project: &str, settings: &OptSettin
         k: settings.k,
         points_per_side: settings.points_per_side,
         siting,
+        attenuation: settings.attenuation,
     };
     Ok(Built { spec, radio_name: radio.name.clone() })
 }
@@ -422,7 +430,7 @@ mod tests {
         let settings = OptSettings {
             archetype: "relay-uhf".into(), radio: 0, k: 3, a1: 0.9, a2: 0.1, rx_height_m: 1.5,
             threshold_dbm: std::env::var("BP_OPT_THRESHOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(-90.0),
-            points_per_side: 30, pso: Pso::default(), siting: SitingSettings::default(),
+            points_per_side: 30, pso: Pso::default(), siting: SitingSettings::default(), attenuation: Default::default(),
         };
         let t0 = std::time::Instant::now();
         let r = run_placement(&store, dem.clone(), &project, &settings, Arc::new(AtomicBool::new(false)), |_, it| {

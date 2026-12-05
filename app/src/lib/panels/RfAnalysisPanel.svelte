@@ -1,8 +1,11 @@
 <script lang="ts">
   import { app } from '../stores/app.svelte'
   import {
-    PRODUCT_SHORT, addCustomBand, assets, bandsOf, computeBand, computeVisibleBands, removeCustomBand, selectBand,
+    PRODUCT_SHORT, addCustomBand, assets, autoCoverage, bandsOf, computeBand, computeVisibleBands, launchSites, removeCustomBand, selectBand,
+    setDatum, zRange,
   } from '../stores/assets.svelte'
+  import { loadProfiles, sim } from '../stores/sim.svelte'
+  import type { DroneLinkSpec } from '../types'
   import { layerById } from '../stores/layers.svelte'
   import { COVERAGE_RAMP } from '../map/bindings'
   import type { Product } from '../types'
@@ -25,7 +28,47 @@
     { id: 'total', label: 'Total power (all emitters summed)', needs: 'any',
       title: 'Every emitter in the band added in linear power: independent signals add, two equal ones give +3 dB' },
     { id: 'jamming', label: 'Jamming (jammers summed)', needs: 'jam', title: 'Total jamming power in the band' },
+    { id: 'js', label: 'J/S against a drone link', needs: 'jam',
+      title: 'Jamming over the wanted signal of a red drone link, for a drone at the receiver height: the operator at a launch site sends, the drone receives. Uses the link\'s own channel.' },
   ]
+
+  // ---- J/S: launch sites and the drone links received on the drone (command, GNSS)
+  const sites = $derived(launchSites())
+  const rxLinks = (id: string) => sim.profiles.find((p) => p.id === id)?.links.filter((l) => l.role !== 'video') ?? []
+  const jsProfiles = $derived(sim.profiles.filter((p) => rxLinks(p.id).length > 0))
+  /** J/S at which a digital link drops to 50 % quality (noise neglected): processing gain − lowest SINR50. */
+  function breaking(l: DroneLinkSpec | undefined): number | null {
+    const m = l?.model as { type: string; steps?: { sinr50_db: number }[]; processing_gain_db?: number; capture_db?: number } | undefined
+    if (!m) return null
+    if (m.type === 'digital' && m.steps?.length) return (m.processing_gain_db ?? 0) - Math.min(...m.steps.map((s) => s.sinr50_db))
+    return m.capture_db != null ? -m.capture_db : null
+  }
+  const jsBreak = $derived(breaking(rxLinks(assets.js.profile).find((l) => l.role === assets.js.role)))
+  $effect(() => void loadProfiles())
+  function setJs(patch: Partial<typeof assets.js>) {
+    Object.assign(assets.js, patch)
+    const links = rxLinks(assets.js.profile)
+    if (!links.some((l) => l.role === assets.js.role) && links[0]) assets.js.role = links[0].role as 'command' | 'gnss'
+    if (patch.profile || patch.role) assets.js.threshold = null // back to the link's breaking J/S
+    if (assets.js.threshold == null) assets.js.threshold = breaking(links.find((l) => l.role === assets.js.role))
+    computeVisibleBands()
+  }
+
+  // ---- Z slider (VIEW-009) and attenuation (VIEW-008)
+  const range = $derived(zRange())
+  const datumText = $derived(assets.settings.rx_datum === 'agl' ? 'above ground' : 'AMSL')
+  const att = $derived(assets.settings.attenuation)
+  const attText = $derived(att.flat_db ? `${att.flat_db} dB flat` : att.db_per_km ? `${att.db_per_km} dB/km` : '')
+  function setAttMode(m: 'flat' | 'per_km') {
+    if (assets.attMode === m) return
+    assets.attMode = m
+    assets.settings.attenuation = { flat_db: 0, db_per_km: 0 }
+    autoCoverage()
+  }
+  function setAtt(v: number) {
+    assets.settings.attenuation = assets.attMode === 'flat' ? { flat_db: v, db_per_km: 0 } : { flat_db: 0, db_per_km: v }
+    autoCoverage()
+  }
 
   async function submitBand(e: SubmitEvent) {
     e.preventDefault()
@@ -43,6 +86,7 @@
   function setProduct(p: Product) {
     if (!st || !active) return
     st.product = p
+    if (p === 'js' && assets.js.threshold == null) setJs({})
     void computeBand(active.key)
   }
 </script>
@@ -92,16 +136,79 @@
             </label>
           {/each}
         </div>
+        {#if st.product === 'js'}
+          <div class="grid js">
+            {#if !sites.length}
+              <p class="hint wide">Add a drone launch site first (Simulate panel → + Launch site): the operator stands there.</p>
+            {:else}
+              <label class="wide">Launch site (operator)
+                <select value={assets.js.site ?? sites[0].id} onchange={(e) => setJs({ site: (e.target as HTMLSelectElement).value })}>
+                  {#each sites as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
+                </select></label>
+            {/if}
+            <label>Drone
+              <select value={assets.js.profile} onchange={(e) => setJs({ profile: (e.target as HTMLSelectElement).value })}>
+                {#each jsProfiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+              </select></label>
+            <label>Link on the drone
+              <select value={assets.js.role} onchange={(e) => setJs({ role: (e.target as HTMLSelectElement).value as 'command' | 'gnss' })}>
+                {#each rxLinks(assets.js.profile) as l (l.role)}<option value={l.role}>{l.role} · {l.freq_mhz} MHz</option>{/each}
+              </select></label>
+            <label>Contour J/S (dB) <input type="number" step="1" value={assets.js.threshold ?? 0}
+              onchange={(e) => { assets.js.threshold = Number((e.target as HTMLInputElement).value); computeVisibleBands() }} /></label>
+            {#if jsBreak != null}<p class="hint">The link breaks near J/S = {jsBreak} dB (processing gain − SINR50, noise neglected): red is denied.</p>{/if}
+          </div>
+        {/if}
+
+        <div class="zbox">
+          <div class="zhead">
+            <span class="title">Receiver height (Z)</span>
+            <div class="seg" role="group" aria-label="Datum">
+              <button class:active={assets.settings.rx_datum === 'agl'} onclick={() => setDatum('agl')} title="Height above the ground or roof under each cell">AGL</button>
+              <button class:active={assets.settings.rx_datum === 'amsl'} onclick={() => setDatum('amsl')}
+                title="A level slice above mean sea level: cells where the ground is higher are masked">AMSL</button>
+            </div>
+          </div>
+          <div class="zrow">
+            <input type="range" min={range[0]} max={range[1]} step={assets.zStep} bind:value={assets.settings.rx_height_m} oninput={() => autoCoverage()} />
+            <input class="num" type="number" min={range[0]} max={range[1]} step={assets.zStep} bind:value={assets.settings.rx_height_m} onchange={() => computeVisibleBands()} />
+            <span class="unit">m</span>
+          </div>
+          <div class="zrow small">
+            <label>Step <input class="num" type="number" min="1" max="100" step="1" bind:value={assets.zStep} /> m</label>
+            <span class="hint"><kbd>[</kbd> <kbd>]</kbd> step down / up; levels already computed show at once</span>
+          </div>
+        </div>
+
+        <div class="zbox">
+          <div class="zhead">
+            <span class="title" title="A quick sensitivity for weather and other unmodelled losses (VIEW-008). Not a weather model.">Excess loss</span>
+            <div class="seg" role="group" aria-label="Attenuation mode">
+              <button class:active={assets.attMode === 'flat'} onclick={() => setAttMode('flat')} title="The same loss on every path">dB flat</button>
+              <button class:active={assets.attMode === 'per_km'} onclick={() => setAttMode('per_km')} title="Specific attenuation times the path length">dB/km</button>
+            </div>
+          </div>
+          <div class="zrow">
+            {#if assets.attMode === 'flat'}
+              <input type="range" min="0" max="40" step="0.5" value={att.flat_db} oninput={(e) => setAtt(Number((e.target as HTMLInputElement).value))} />
+              <span class="val">{att.flat_db.toFixed(1)} dB</span>
+            {:else}
+              <input type="range" min="0" max="10" step="0.1" value={att.db_per_km} oninput={(e) => setAtt(Number((e.target as HTMLInputElement).value))} />
+              <span class="val">{att.db_per_km.toFixed(1)} dB/km</span>
+            {/if}
+          </div>
+          <p class="hint">User-set sensitivity, not a weather model. Optimiser and simulation runs started now use it too.</p>
+        </div>
+
         <div class="grid">
           <label>Layer opacity
             {#if layer}<input type="range" min="0" max="1" step="0.05" bind:value={layer.opacity} />{/if}
           </label>
           {#if st.product === 'sinr'}
             <label>Required SINR (dB) <input type="number" step="1" bind:value={assets.sinrThreshold} onchange={() => computeVisibleBands()} /></label>
-          {:else}
+          {:else if st.product !== 'js'}
             <label>Threshold (dBm) <input type="number" step="1" bind:value={assets.settings.threshold_dbm} onchange={() => computeVisibleBands()} /></label>
           {/if}
-          <label>Receiver height (m) <input type="number" step="0.5" bind:value={assets.settings.rx_height_m} onchange={() => computeVisibleBands()} /></label>
           <label>Cell size (m) <input type="number" step="5" placeholder="auto" value={assets.settings.cell_m ?? ''}
             onchange={(e) => { const v = (e.target as HTMLInputElement).value; assets.settings.cell_m = v === '' ? null : Number(v); computeVisibleBands() }} /></label>
         </div>
@@ -112,6 +219,7 @@
           <div class="legend">
             <div class="ramp" style:background={legend}></div>
             <div class="labels"><span>{r.threshold_dbm - 30} {r.unit}</span><span>{r.threshold_dbm} {r.unit}</span><span>{r.threshold_dbm + 30} {r.unit}</span></div>
+            <div class="labels"><span>Rx {assets.settings.rx_height_m} m {datumText}</span>{#if attText}<span>excess {attText} (user-set)</span>{/if}</div>
           </div>
           <table>
             <tbody>
@@ -189,4 +297,19 @@
   .legend { margin: 4px 0; font-size: 11px; color: var(--muted); }
   .ramp { height: 8px; border-radius: 2px; border: 1px solid var(--border); }
   .labels { display: flex; justify-content: space-between; }
+  .zbox { border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; margin: 6px 0; }
+  .zhead { display: flex; align-items: center; gap: 6px; }
+  .zrow { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+  .zrow input[type='range'] { flex: 1; }
+  .zrow.small { font-size: 11px; color: var(--muted); }
+  .zrow.small label { display: flex; align-items: center; gap: 4px; }
+  .num { width: 64px; }
+  .unit, .val { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; min-width: 56px; }
+  kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; font-size: 10px; }
+  .seg { display: flex; }
+  .seg button { border-radius: 0; font-size: 11px; padding: 1px 6px; }
+  .seg button:first-child { border-radius: 4px 0 0 4px; }
+  .seg button:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
+  .seg button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  select { background: #1e1f22; color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; font: inherit; }
 </style>

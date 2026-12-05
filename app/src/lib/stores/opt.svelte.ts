@@ -97,7 +97,8 @@ export async function runOptimiser() {
     opt.live.push(pr)
   })
   try {
-    const run = await optimisePlacement(p.id, $state.snapshot(opt.settings))
+    // The RF panel's excess-loss slider applies to the run and is recorded with it (VIEW-008).
+    const run = await optimisePlacement(p.id, { ...$state.snapshot(opt.settings), attenuation: $state.snapshot(assets.settings.attenuation) })
     if (app.project?.id === p.id) {
       await loadRuns(p.id)
       await selectRun(run.id)

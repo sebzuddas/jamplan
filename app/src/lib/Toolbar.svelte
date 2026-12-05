@@ -3,9 +3,15 @@
   import { setView3d, zoomToProject } from './map/controller'
   import type { Tool } from './stores/app.svelte'
   import { importFile } from './stores/features.svelte'
-  import { assets } from './stores/assets.svelte'
+  import { assets, stepZ } from './stores/assets.svelte'
   import { exportProject, exportRunLayout, exportSimSettings, importScenarioFile, importSettingsFile } from './stores/scenario.svelte'
   import { opt } from './stores/opt.svelte'
+  import { drawSection } from './stores/section.svelte'
+
+  // A section draw abandoned (another tool chosen) does not turn the next line into a section.
+  $effect(() => {
+    if (app.tool !== 'line') app.drawingSection = false
+  })
 
   let fileInput: HTMLInputElement
   let scenarioInput: HTMLInputElement
@@ -93,6 +99,7 @@
       return
     }
     if (e.key === '2' || e.key === '3') return toggle3d(e.key === '3')
+    if ((e.key === '[' || e.key === ']') && app.project) return stepZ(e.key === ']' ? 1 : -1)
     if (e.key.toUpperCase() === 'Z' && app.project) return zoomToProject(app.project)
     const t = TOOLS.find((t) => t.key === e.key.toUpperCase())
     if (t && app.project) app.tool = t.id
@@ -154,6 +161,8 @@
       <button class:active={app.tool === t.id} disabled={!app.project} title={t.title} onclick={() => (app.tool = t.id)}>{t.label}</button>
     {/each}
   </div>
+  <button class:active={app.drawingSection} disabled={!app.project} onclick={drawSection}
+    title="Vertical cross-section: draw a line (click A, click B, double-click or Enter); shows the active band's coverage at every height along it">⟂ Cross-section</button>
   <span class="sep"></span>
   <div class="seg" role="group" aria-label="View">
     <button class:active={!app.view3d} onclick={() => toggle3d(false)} title="2D map (2)">2D</button>

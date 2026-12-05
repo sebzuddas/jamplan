@@ -10,3 +10,5 @@ publish.workspace = true
 bp-geo.workspace = true
 bp-terrain.workspace = true
 rayon.workspace = true
+serde.workspace = true
+schemars.workspace = true

@@ -209,9 +209,19 @@ pub struct CoverageSettings {
     #[serde(default = "quick")]
     pub engine: String,
     /// `rss` (strongest comms radio), `total` (all emitters, powers summed), `sinr` (best comms
-    /// over interference + noise; own jammers count: fratricide) or `jamming` (jammers summed).
+    /// over interference + noise; own jammers count: fratricide), `jamming` (jammers summed) or
+    /// `js` (jamming over a red drone link's wanted signal, at a drone at the receiver height).
     pub product: String,
     pub rx_height_m: f64,
+    /// Datum of `rx_height_m` (VIEW-009): `agl` above the surface, or `amsl` for a level slice.
+    #[serde(default = "agl")]
+    pub rx_datum: String,
+    /// User-set excess loss on every path (VIEW-008).
+    #[serde(default)]
+    pub attenuation: bp_rf::Excess,
+    /// The red link a `js` map is for.
+    #[serde(default)]
+    pub js_link: Option<JsLink>,
     /// Coverage cell size; automatic when absent.
     pub cell_m: Option<f64>,
     pub threshold_dbm: f64,
@@ -228,6 +238,157 @@ pub struct CoverageSettings {
     /// Result slot (one per band layer), for the value under the cursor.
     #[serde(default)]
     pub key: Option<String>,
+}
+
+/// A red drone link for the J/S map (RF-002, RF-007): its transmitter stands at a launch site
+/// (the operator) and its receiver is on a drone at each cell, at the map's receiver height.
+#[derive(Debug, Clone, Deserialize)]
+pub struct JsLink {
+    pub launch: LonLat,
+    /// Operator antenna height above the ground [m].
+    #[serde(default = "operator_height")]
+    pub operator_agl_m: f64,
+    /// Drone profile id (`bp_sim::profiles`).
+    pub profile: String,
+    /// `command` or `gnss`: the links received on the drone. Video is received at the operator,
+    /// so it is one value, not a map.
+    pub role: bp_sim::LinkRole,
+}
+
+fn operator_height() -> f64 {
+    2.0
+}
+
+fn agl() -> String {
+    "agl".into()
+}
+
+impl CoverageSettings {
+    fn rx(&self) -> bp_rf::RxHeight {
+        if self.rx_datum == "amsl" { bp_rf::RxHeight::Amsl(self.rx_height_m) } else { bp_rf::RxHeight::Agl(self.rx_height_m) }
+    }
+    fn rx_text(&self) -> String {
+        if self.rx_datum == "amsl" {
+            format!("a level slice at {} m above mean sea level (EGM2008, the DEM datum); cells where the surface is higher are masked", self.rx_height_m)
+        } else {
+            format!("{} m above the surface (terrain or roof)", self.rx_height_m)
+        }
+    }
+    fn check(&self) -> Result<(), String> {
+        match self.rx_datum.as_str() {
+            "agl" if !(0.0..=500.0).contains(&self.rx_height_m) => Err(format!("receiver height {} m must be between 0 and 500 m", self.rx_height_m)),
+            "amsl" if !(-500.0..=9000.0).contains(&self.rx_height_m) => Err(format!("level {} m AMSL must be between −500 and 9000 m", self.rx_height_m)),
+            "agl" | "amsl" => self.attenuation.problem().map_or(Ok(()), Err),
+            d => Err(format!("unknown receiver datum {d} (agl or amsl)")),
+        }
+    }
+}
+
+/// The J/S at which a digital drone link drops to 50 % quality with noise neglected: its
+/// processing gain minus the lowest rate step's SINR50 (e.g. 43 − 10 = 33 dB for GNSS L1).
+pub fn link_breaking_js_db(l: &bp_sim::drone::DroneLink) -> Option<f64> {
+    match &l.model {
+        bp_sim::LinkModel::Digital { steps, processing_gain_db, .. } => {
+            steps.iter().map(|s| s.sinr50_db).reduce(f64::min).map(|s| processing_gain_db - s)
+        }
+        bp_sim::LinkModel::Analog { capture_db, .. } => Some(-capture_db),
+    }
+}
+
+/// The drone link a J/S map is for.
+fn js_drone_link(j: &JsLink) -> Result<(bp_sim::Profile, bp_sim::drone::DroneLink), String> {
+    let p = bp_sim::profiles().into_iter().find(|p| p.id == j.profile).ok_or_else(|| format!("unknown drone profile {}", j.profile))?;
+    if j.role == bp_sim::LinkRole::Video {
+        return Err("video is received at the operator, so its J/S is one value, not a map: choose the command or GNSS link".into());
+    }
+    let l = p.links.iter().find(|l| l.role == j.role).cloned().ok_or_else(|| format!("{} has no {:?} link", p.name, j.role))?;
+    Ok((p, l))
+}
+
+/// The wanted-signal side of a J/S map: the red link's transmitter at the launch site, or a
+/// fixed level at the drone for GNSS.
+#[derive(Clone)]
+struct JsMap {
+    profile: bp_sim::Profile,
+    link: bp_sim::drone::DroneLink,
+    launch: LonLat,
+    operator_agl_m: f64,
+}
+
+impl JsMap {
+    fn emitter(&self) -> bp_rf::Emitter {
+        bp_rf::Emitter { at: self.launch, height_agl_m: self.operator_agl_m, freq_mhz: self.link.freq_mhz, eirp_dbm: self.link.power_dbm, beam: bp_rf::Beam::Omni }
+    }
+    fn is_gnss(&self) -> bool {
+        self.link.role == bp_sim::LinkRole::Gnss
+    }
+    /// Wanted signal [dBm] at a drone in each raster cell. The drone's receive gain applies to
+    /// the jamming as well, so it cancels in J/S and is left out of both.
+    fn wanted(&self, surf: bp_rf::Surface, raster: &bp_rf::Raster, rx: bp_rf::RxHeight) -> Vec<f32> {
+        if self.is_gnss() { vec![self.link.power_dbm as f32; raster.nx * raster.ny] } else { bp_rf::received(surf, raster, rx, &self.emitter()) }
+    }
+    /// Wanted signal [dBm] at each level of a vertical column at `at`.
+    fn wanted_levels(&self, surf: bp_rf::Surface, at: LonLat, levels: &[f64]) -> Vec<f64> {
+        if self.is_gnss() {
+            return vec![self.link.power_dbm; levels.len()];
+        }
+        let e = self.emitter();
+        bp_rf::loss_levels(surf, e.at, e.height_agl_m, at, levels, e.freq_mhz).into_iter().map(|l| e.eirp_dbm - l).collect()
+    }
+    fn text(&self) -> String {
+        let l = &self.link;
+        let source = if self.is_gnss() {
+            format!("a fixed {} dBm satellite signal", l.power_dbm)
+        } else {
+            format!("the operator at the launch site ({} m above ground, {} dBm EIRP, omni)", self.operator_agl_m, l.power_dbm)
+        };
+        let breaks = link_breaking_js_db(l).map_or(String::new(), |b| format!("; the link breaks near J/S = {b:.0} dB (processing gain − SINR50, noise neglected)"));
+        format!(
+            "J/S on the {:?} link of {} (generic): jamming summed in the link's {} MHz channel at {} MHz, over the wanted signal from {source}, for a drone at the receiver height{breaks}. Receive antenna gain cancels.",
+            l.role, self.profile.name, l.bandwidth_mhz, l.freq_mhz
+        )
+    }
+}
+
+/// What a coverage map or cross-section needs before any propagation: the site, the radios in
+/// the band, the noise floor, the effective band and, for J/S, the red link.
+struct Prepared {
+    p: bp_store::Project,
+    txs: Vec<TxRadio>,
+    warnings: Vec<String>,
+    noise: f64,
+    band: Option<(f64, f64)>,
+    js: Option<JsMap>,
+}
+
+async fn prepare(store: &bp_store::Store, project: &str, s: &CoverageSettings) -> Result<Prepared, String> {
+    s.check()?;
+    let js = if s.product == "js" {
+        let j = s.js_link.as_ref().ok_or("choose a launch site and a drone link for the J/S map")?;
+        let (profile, link) = js_drone_link(j)?;
+        Some(JsMap { profile, link, launch: j.launch, operator_agl_m: j.operator_agl_m })
+    } else {
+        None
+    };
+    // A J/S map counts the jammers in the drone link's channel, as the simulation does.
+    let mut sel = s.clone();
+    if let Some(js) = &js {
+        sel.product = "jamming".into();
+        sel.band_mhz = Some((js.link.freq_mhz - js.link.bandwidth_mhz / 2.0, js.link.freq_mhz + js.link.bandwidth_mhz / 2.0));
+    }
+    let p = store.get_project(project).await.map_err(err)?.ok_or("no such project")?;
+    let nodes = store.list_nodes(project).await.map_err(err)?;
+    // A dragged node stands on whatever is under the cursor, as it will once dropped.
+    let mut mounts = BTreeMap::new();
+    for o in &s.overrides {
+        let Some(n) = nodes.iter().find(|n| n.id == o.node) else { continue };
+        if let Ok(spec) = serde_json::from_value::<Node>(n.spec.clone()) {
+            mounts.insert(n.id.clone(), mount_at(store, project, spec.platform, LonLat { lon: o.lon, lat: o.lat }).await?);
+        }
+    }
+    let (txs, warnings) = select_radios(&nodes, &sel, &mounts).map_err(|e| if js.is_some() { format!("{e} of the drone link") } else { e })?;
+    let band_bw = sel.band_mhz.map_or_else(|| txs.iter().map(|t| t.radio.bandwidth_mhz).fold(0.0, f64::max), |(lo, hi)| hi - lo);
+    Ok(Prepared { p, txs, warnings, noise: noise_dbm(band_bw), band: sel.band_mhz, js })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -289,6 +450,29 @@ pub struct CoverageResult {
     pub timing_s: f64,
     /// PNG of the coverage raster, base64.
     pub image_png_b64: String,
+    /// Lowest and highest terrain over the site [m AMSL], for the Z slider's AMSL range.
+    pub ground_m: Option<(f64, f64)>,
+}
+
+/// Lowest and highest DEM value inside a box [m AMSL].
+fn ground_range(dem: &bp_terrain::Dem, bbox: BBox) -> Option<(f64, f64)> {
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for g in &dem.grids {
+        for j in 0..g.ny {
+            let lat = g.north - (j as f64 + 0.5) * g.dlat;
+            if !(bbox.south..=bbox.north).contains(&lat) {
+                continue;
+            }
+            for i in 0..g.nx {
+                let lon = g.west + (i as f64 + 0.5) * g.dlon;
+                let v = g.data[j * g.nx + i];
+                if (bbox.west..=bbox.east).contains(&lon) && v.is_finite() {
+                    (lo, hi) = (lo.min(v), hi.max(v));
+                }
+            }
+        }
+    }
+    (lo <= hi).then_some((f64::from(lo), f64::from(hi)))
 }
 
 fn quick() -> String {
@@ -328,7 +512,8 @@ fn pattern_of(r: &Radio) -> (&'static str, f64) {
 pub async fn compute_coverage(app: AppHandle, state: tauri::State<'_, AppState>, project: String, settings: CoverageSettings) -> Result<CoverageResult, String> {
     let store = state.store().await?;
     let dem = state.dem(&project).await?.ok_or("the terrain (DEM) is not loaded yet")?;
-    let result = coverage(store, &dem, &state.buildings, &project, &settings, |stage, msg| emit(&app, stage, msg)).await?;
+    let mut result = coverage(store, &dem, &state.buildings, &project, &settings, |stage, msg| emit(&app, stage, msg)).await?;
+    result.ground_m = ground_range(&dem, result.bounds);
     state.rf.lock().await.insert(settings.key.clone().unwrap_or_default(), result.clone());
     Ok(result)
 }
@@ -340,7 +525,7 @@ const NOISE_FIGURE_DB: f64 = 6.0;
 /// Each carries the share of its power that falls inside the band (RF-003).
 /// `mounts` holds the structure under each dragged node at its override position.
 fn select_radios(nodes: &[RfNode], s: &CoverageSettings, mounts: &BTreeMap<String, f64>) -> Result<(Vec<TxRadio>, Vec<String>), String> {
-    if !matches!(s.product.as_str(), "rss" | "total" | "sinr" | "jamming") {
+    if !matches!(s.product.as_str(), "rss" | "total" | "sinr" | "jamming" | "js") {
         return Err(format!("unknown product {}", s.product));
     }
     let mut txs = Vec::new();
@@ -439,14 +624,15 @@ fn product_text(p: &str) -> String {
         "rss" => "received power of the strongest comms radio (best server)",
         "total" => "total received power of every emitter in the band, summed in linear power (independent signals: +3 dB for two equal)",
         "sinr" => "SINR: strongest comms radio over (all other in-band emitters, incl. own jammers, + thermal noise)",
+        "js" => "J/S against a red drone link",
         _ => "total received jamming power, summed in linear power",
     }
     .into()
 }
 
 /// Quick model over a raster, in parallel. Pure CPU; call from a blocking task.
-fn quick_rasters(surf: bp_rf::Surface, raster: &bp_rf::Raster, rx_h: f64, txs: &[TxRadio]) -> Vec<f32> {
-    txs.iter().flat_map(|t| bp_rf::received(surf, raster, rx_h, &emitter(t))).collect()
+fn quick_rasters(surf: bp_rf::Surface, raster: &bp_rf::Raster, rx: bp_rf::RxHeight, txs: &[TxRadio]) -> Vec<f32> {
+    txs.iter().flat_map(|t| bp_rf::received(surf, raster, rx, &emitter(t))).collect()
 }
 
 /// Building footprints as rings of lon/lat with heights.
@@ -556,24 +742,9 @@ pub async fn coverage(
 ) -> Result<CoverageResult, String> {
     let t0 = std::time::Instant::now();
     let project = project.to_owned();
-    if !(0.0..=500.0).contains(&s.rx_height_m) {
-        return Err(format!("receiver height {} m must be between 0 and 500 m", s.rx_height_m));
-    }
-    let p = store.get_project(&project).await.map_err(err)?.ok_or("no such project")?;
-    let nodes = store.list_nodes(&project).await.map_err(err)?;
-    // A dragged node stands on whatever is under the cursor, as it will once dropped.
-    let mut mounts = BTreeMap::new();
-    for o in &s.overrides {
-        let Some(n) = nodes.iter().find(|n| n.id == o.node) else { continue };
-        if let Ok(spec) = serde_json::from_value::<Node>(n.spec.clone()) {
-            mounts.insert(n.id.clone(), mount_at(store, &project, spec.platform, LonLat { lon: o.lon, lat: o.lat }).await?);
-        }
-    }
-    let (txs, mut warnings) = select_radios(&nodes, s, &mounts)?;
+    let Prepared { p, txs, mut warnings, noise, band, js } = prepare(store, &project, s).await?;
     let (sw, sh) = bp_geo::extent::bbox_size_km(p.bbox);
     let rx_h = s.rx_height_m;
-    let band_bw = s.band_mhz.map_or_else(|| txs.iter().map(|t| t.radio.bandwidth_mhz).fold(0.0, f64::max), |(lo, hi)| hi - lo);
-    let noise = noise_dbm(band_bw);
     let mission = store.mission_features(&project).await.map_err(err)?;
 
     if s.engine == "quick" {
@@ -583,30 +754,46 @@ pub async fn coverage(
         let auto = (sw.max(sh) * 1000.0 / 250.0).max(20.0) * if s.overrides.is_empty() { 1.0 } else { 1.6 };
         let raster = bp_rf::Raster::over(p.bbox, s.cell_m.unwrap_or(auto), 400);
         let cells = raster.nx * raster.ny;
-        let (dem2, txs2, b2) = (dem.clone(), txs.clone(), bgrid.clone());
-        let rss = tauri::async_runtime::spawn_blocking(move || {
-            quick_rasters(bp_rf::Surface { dem: &dem2, buildings: Some(&b2) }, &raster, rx_h, &txs2)
+        let (dem2, txs2, b2, rx, excess, js2) = (dem.clone(), txs.clone(), bgrid.clone(), s.rx(), s.attenuation, js.clone());
+        let product = if js.is_some() { "jamming".to_string() } else { s.product.clone() };
+        let values = tauri::async_runtime::spawn_blocking(move || {
+            let surf = bp_rf::Surface::with_buildings(&dem2, &b2).with_excess(excess);
+            let rss = quick_rasters(surf, &raster, rx, &txs2);
+            let mut values = combine(&rss, &txs2, cells, &product, noise);
+            if let Some(js) = &js2 {
+                let wanted = js.wanted(surf, &raster, rx);
+                for (v, s) in values.iter_mut().zip(wanted) {
+                    *v -= s;
+                }
+            }
+            values
         })
         .await
         .map_err(err)?;
-        let values = combine(&rss, &txs, cells, &s.product, noise);
         let (cx, cy) = raster.cell_size_m();
         let (bx, _) = bgrid.resolution_m();
-        let model_card = vec![
+        let mut model_card = vec![
             ("Engine".into(), "Quick (native, bp-rf): Planning fidelity".into()),
             ("Method".into(), "free-space loss + single knife-edge diffraction at the dominant obstacle of the terrain-and-buildings profile (ITU-R P.526), Earth curvature k = 4/3".into()),
-            ("Product".into(), product_text(&s.product)),
+            ("Product".into(), js.as_ref().map_or_else(|| product_text(&s.product), JsMap::text)),
             ("Combining".into(), "independent transmitters: powers add linearly in mW (two equal signals +3 dB); no coherent (phase) addition".into()),
-            ("Band".into(), band_text(s.band_mhz, noise)),
+            ("Band".into(), band_text(band, noise)),
+            ("Excess loss".into(), s.attenuation.describe()),
             ("Terrain".into(), "Copernicus GLO-30 DSM profile".into()),
             ("Buildings".into(), format!("{n_buildings} OSM footprints rasterised at {bx:.0} m as obstacles: lowest ground under the footprint + height (no double counting with the DSM)")),
-            ("Receiver".into(), format!("{rx_h} m above the surface, 0 dBi isotropic, cells {cx:.0} m × {cy:.0} m")),
-            ("Antennas".into(), "omni; sector main lobe 12(Δ/θ3dB)² dB, 20 dB front-to-back".into()),
-            ("Not modelled".into(), "reflections, multipath, wall penetration (only diffraction over roofs), foliage, weather".into()),
+            ("Receiver".into(), format!("{}, 0 dBi isotropic, cells {cx:.0} m × {cy:.0} m", s.rx_text())),
+            ("Antennas".into(), "omni; sector main lobe 12(Δ/θ3dB)² dB, 20 dB front-to-back; isotropic in elevation (no nulls overhead), so power straight above a node is overstated".into()),
+            ("Not modelled".into(), "reflections, multipath and ground reflection, wall penetration (only diffraction over roofs), foliage, weather (see Excess loss)".into()),
             ("Fidelity".into(), "Planning (fast screening); indicative, not calibrated".into()),
         ];
+        if js.is_some() {
+            model_card.push(("Simulation".into(), "the drone-wave simulation uses terrain only (no buildings), so its J/S differs near buildings".into()));
+        }
         let aoi = aoi_stats(&values, p.bbox, raster.nx, raster.ny, &mission, s.threshold_dbm);
         return Ok(finish(project, &p, s, (raster.nx, raster.ny, cx, cy), values, aoi, noise, txs.len(), model_card, warnings, t0, &progress));
+    }
+    if s.rx_datum != "agl" || js.is_some() {
+        return Err("Sionna RT maps take a receiver height above the ground and the power products only: use the Quick engine for AMSL slices and J/S".into());
     }
 
     let engine = Sionna::from_env().map_err(err)?;
@@ -692,6 +879,17 @@ pub async fn coverage(
         }
     }
 
+    // The user's excess loss (VIEW-008), applied as in the Quick model: flat + per km of path.
+    if !s.attenuation.is_zero() {
+        let centres = bp_rf::Raster { bbox: meas_grid.bbox, nx: meas_grid.nx, ny: meas_grid.ny };
+        for (k, t) in txs.iter().enumerate() {
+            for c in 0..cells {
+                let d = bp_rf::distance_m(t.at, centres.centre(c % centres.nx, c / centres.nx)).max(1.0);
+                rss[k * cells + c] -= s.attenuation.loss_db(d) as f32;
+            }
+        }
+    }
+
     progress("combine", "combining radios".into());
     let values = combine(&rss, &txs, cells, &s.product, noise);
 
@@ -712,6 +910,7 @@ pub async fn coverage(
         ("Band".into(), band_text(s.band_mhz, noise)),
         ("Terrain".into(), "Copernicus GLO-30 DSM, 30 m mesh (includes smoothed buildings and trees)".into()),
         ("Buildings".into(), format!("{n_buildings} OSM footprints extruded to tagged, edited or estimated heights")),
+        ("Excess loss".into(), s.attenuation.describe()),
         ("Materials".into(), if below {
             "below 1 GHz: ITU-R P.527 medium dry ground (εr 15, σ 0.001 S/m), generic concrete (εr 5.3, σ 0.02 S/m); from 1 GHz: ITU-R P.2040".into()
         } else { "ITU-R P.2040 medium dry ground and concrete".into() }),
@@ -753,7 +952,7 @@ fn finish(
         cell_m: (cx, cy),
         values,
         threshold_dbm: s.threshold_dbm,
-        unit: if s.product == "sinr" { "dB".into() } else { "dBm".into() },
+        unit: if matches!(s.product.as_str(), "sinr" | "js") { "dB".into() } else { "dBm".into() },
         stats,
         aoi,
         noise_dbm,
@@ -762,6 +961,7 @@ fn finish(
         warnings,
         timing_s: t0.elapsed().as_secs_f64(),
         image_png_b64,
+        ground_m: None,
     };
     progress("done", format!("done in {:.1} s", result.timing_s));
     result
@@ -809,7 +1009,7 @@ pub async fn preview_node(
     let rx_h = rx_height_m;
     let product = if comms { "rss" } else { "jamming" };
     let values = tauri::async_runtime::spawn_blocking(move || {
-        let rss = quick_rasters(bp_rf::Surface { dem: &dem, buildings: Some(&bgrid) }, &raster, rx_h, &txs);
+        let rss = quick_rasters(bp_rf::Surface::with_buildings(&dem, &bgrid), &raster, bp_rf::RxHeight::Agl(rx_h), &txs);
         combine(&rss, &txs, cells, product, -100.0)
     })
     .await
@@ -820,6 +1020,178 @@ pub async fn preview_node(
         above: stats(&values, threshold_dbm).above,
         image_png_b64: b64(&render(&values, raster.nx, raster.ny, threshold_dbm)),
     })
+}
+
+// ------------------------------------------------------------------ vertical cross-section
+
+/// A vertical "curtain" of a coverage product along a line: distance × height above mean sea
+/// level. Rows run from the top level down, so the image reads like a profile drawing.
+#[derive(Debug, Clone, Serialize)]
+pub struct CrossSection {
+    pub product: String,
+    pub unit: String,
+    pub threshold_dbm: f64,
+    pub a: LonLat,
+    pub b: LonLat,
+    pub length_m: f64,
+    /// Columns along the line and levels (rows) in height.
+    pub nx: usize,
+    pub ny: usize,
+    /// Height of the lowest and highest level [m AMSL] and the step between levels [m].
+    pub z_min_m: f64,
+    pub z_max_m: f64,
+    pub dz_m: f64,
+    /// Surface (terrain or roof) under each column [m AMSL].
+    pub ground_m: Vec<f64>,
+    /// Row-major from the top level; null below the surface or where nothing arrives.
+    pub values: Vec<Option<f32>>,
+    pub image_png_b64: String,
+    pub model_card: Vec<(String, String)>,
+    pub warnings: Vec<String>,
+    pub timing_s: f64,
+}
+
+/// Most columns along a cross-section, and most levels in height.
+const SECTION_MAX_COLUMNS: usize = 300;
+const SECTION_MAX_LEVELS: usize = 400;
+
+/// The levels [m AMSL] of a cross-section over a surface from `lo` to `hi` [m AMSL], `above_m`
+/// above its highest point, in steps of `dz` (widened if that would exceed the level cap).
+fn section_levels(lo: f64, hi: f64, above_m: f64, dz: f64) -> (Vec<f64>, f64) {
+    let z0 = (lo / dz).floor() * dz;
+    let top = hi + above_m;
+    let mut dz = dz;
+    while ((top - z0) / dz).ceil() as usize + 1 > SECTION_MAX_LEVELS {
+        dz *= 2.0;
+    }
+    let n = ((top - z0) / dz).ceil() as usize + 1;
+    ((0..n).map(|k| z0 + k as f64 * dz).collect(), dz)
+}
+
+/// The cross-section's values: per transmitter, one [`bp_rf::loss_levels`] call per column gives
+/// every level from one profile sampling, so a curtain costs about as much as `columns` paths.
+#[allow(clippy::too_many_arguments)]
+fn section_values(surf: bp_rf::Surface, txs: &[TxRadio], cols: &[LonLat], ground: &[f64], levels: &[f64], product: &str, noise: f64, js: Option<&JsMap>) -> Vec<f32> {
+    use rayon::prelude::*;
+    let (nx, ny) = (cols.len(), levels.len());
+    let cells = nx * ny;
+    // rss[k * cells + row * nx + col], rows from the top level.
+    let mut rss = vec![f32::NAN; txs.len() * cells];
+    for (k, t) in txs.iter().enumerate() {
+        let e = emitter(t);
+        let columns: Vec<Vec<f64>> = cols
+            .par_iter()
+            .map(|&p| {
+                let pattern = bp_rf::pattern_loss_db(e.beam, bp_rf::bearing_deg(e.at, p));
+                bp_rf::loss_levels(surf, e.at, e.height_agl_m, p, levels, e.freq_mhz).into_iter().map(|l| e.eirp_dbm - l - pattern).collect()
+            })
+            .collect();
+        for (col, values) in columns.iter().enumerate() {
+            for (lvl, v) in values.iter().enumerate() {
+                if levels[lvl] >= ground[col] {
+                    rss[k * cells + (ny - 1 - lvl) * nx + col] = *v as f32;
+                }
+            }
+        }
+    }
+    let mut values = combine(&rss, txs, cells, product, noise);
+    if let Some(js) = js {
+        for (col, &p) in cols.iter().enumerate() {
+            for (lvl, s) in js.wanted_levels(surf, p, levels).into_iter().enumerate() {
+                values[(ny - 1 - lvl) * nx + col] -= s as f32;
+            }
+        }
+    }
+    values
+}
+
+/// Coverage along the line from `a` to `b` at every height from the lowest surface up to
+/// `above_m` (default 500 m) over the highest, in steps of `dz_m` (default 10 m). Same product,
+/// band, nodes and excess loss as the map; Quick model only. Scrolling through heights needs no
+/// recomputation: every level is returned.
+#[tauri::command]
+pub async fn cross_section(
+    state: tauri::State<'_, AppState>,
+    project: String,
+    settings: CoverageSettings,
+    a: LonLat,
+    b: LonLat,
+    above_m: Option<f64>,
+    dz_m: Option<f64>,
+) -> Result<CrossSection, String> {
+    let t0 = std::time::Instant::now();
+    let store = state.store().await?;
+    let dem = state.dem(&project).await?.ok_or("the terrain (DEM) is not loaded yet")?;
+    let (above_m, dz) = (above_m.unwrap_or(500.0), dz_m.unwrap_or(10.0));
+    if !(10.0..=2000.0).contains(&above_m) || !(1.0..=100.0).contains(&dz) {
+        return Err("the cross-section reaches 10 to 2000 m above the highest ground, in steps of 1 to 100 m".into());
+    }
+    let length_m = bp_rf::distance_m(a, b);
+    if length_m < 50.0 {
+        return Err("draw a longer line (at least 50 m)".into());
+    }
+    let Prepared { p, txs, warnings, noise, band, js } = prepare(store, &project, &settings).await?;
+    let (bgrid, _) = building_raster(store, &state.buildings, &dem, &project, p.bbox).await?;
+    let nx = ((length_m / 20.0).round() as usize).clamp(2, SECTION_MAX_COLUMNS);
+    let cols: Vec<LonLat> = (0..nx)
+        .map(|i| {
+            let t = (i as f64 + 0.5) / nx as f64;
+            LonLat { lon: a.lon + (b.lon - a.lon) * t, lat: a.lat + (b.lat - a.lat) * t }
+        })
+        .collect();
+    let excess = settings.attenuation;
+    let product = if js.is_some() { "jamming".to_string() } else { settings.product.clone() };
+    let threshold = settings.threshold_dbm;
+    let (ground, levels, dz, values) = tauri::async_runtime::spawn_blocking(move || {
+        let surf = bp_rf::Surface::with_buildings(&dem, &bgrid).with_excess(excess);
+        let ground: Vec<f64> = cols.iter().map(|&c| surf.top(c)).collect();
+        let lo = ground.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = ground.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (levels, dz) = section_levels(lo, hi, above_m, dz);
+        let values = section_values(surf, &txs, &cols, &ground, &levels, &product, noise, js.as_ref());
+        (ground, levels, dz, values)
+    })
+    .await
+    .map_err(err)?;
+    let ny = levels.len();
+    let js_text = prepare_js_text(&settings)?;
+    Ok(CrossSection {
+        product: settings.product.clone(),
+        unit: if matches!(settings.product.as_str(), "sinr" | "js") { "dB".into() } else { "dBm".into() },
+        threshold_dbm: threshold,
+        a,
+        b,
+        length_m,
+        nx,
+        ny,
+        z_min_m: levels[0],
+        z_max_m: levels[ny - 1],
+        dz_m: dz,
+        image_png_b64: b64(&render(&values, nx, ny, threshold)),
+        values: values.into_iter().map(|v| v.is_finite().then_some(v)).collect(),
+        ground_m: ground,
+        model_card: vec![
+            ("Engine".into(), "Quick (native, bp-rf): the map's model, evaluated in a vertical plane".into()),
+            ("Product".into(), js_text.unwrap_or_else(|| product_text(&settings.product))),
+            ("Band".into(), band_text(band, noise)),
+            ("Excess loss".into(), settings.attenuation.describe()),
+            ("Section".into(), format!("{length_m:.0} m in {nx} columns; heights above mean sea level (EGM2008) in {dz} m steps; below the terrain or a roof is ground")),
+            ("Antennas".into(), "isotropic in elevation: power straight above a node is overstated".into()),
+        ],
+        warnings,
+        timing_s: t0.elapsed().as_secs_f64(),
+    })
+}
+
+/// The J/S product description for a settings block, without touching the store.
+fn prepare_js_text(s: &CoverageSettings) -> Result<Option<String>, String> {
+    match (&s.product[..], &s.js_link) {
+        ("js", Some(j)) => {
+            let (profile, link) = js_drone_link(j)?;
+            Ok(Some(JsMap { profile, link, launch: j.launch, operator_agl_m: j.operator_agl_m }.text()))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Coverage value [dBm] under a point, from the last computed raster.
@@ -900,6 +1272,76 @@ fn b64(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    /// A curtain column equals the map at the same point and level, for every product path.
+    #[test]
+    fn cross_section_matches_raster() {
+        let g = bp_terrain::Grid {
+            west: -0.01, north: 51.03, dlon: 0.0005, dlat: 0.0005, nx: 60, ny: 80,
+            data: (0..4800).map(|c| (30.0 + 60.0 * ((c / 60) as f32 / 9.0).sin().max(0.0)) as f32).collect(),
+        };
+        let dem = bp_terrain::Dem { source: "hills".into(), grids: vec![g] };
+        let surf = bp_rf::Surface::terrain(&dem).with_excess(bp_rf::Excess { flat_db: 2.0, db_per_km: 0.5 });
+        let node = bp_world::archetype("jammer-omni-4band").unwrap();
+        let txs: Vec<TxRadio> = node.radios[..2]
+            .iter()
+            .enumerate()
+            .map(|(k, r)| TxRadio { radio: r.clone(), at: LonLat { lon: 0.002 * k as f64, lat: 51.0 }, height_agl_m: 6.0, in_band_db: 0.0 })
+            .collect();
+        let raster = bp_rf::Raster::over(BBox { west: -0.008, south: 50.995, east: 0.018, north: 51.025 }, 150.0, 30);
+        let z = 120.0;
+        let rss = quick_rasters(surf, &raster, bp_rf::RxHeight::Amsl(z), &txs);
+        let map = combine(&rss, &txs, raster.nx * raster.ny, "jamming", -100.0);
+        for c in [3, raster.nx * raster.ny / 2, raster.nx * raster.ny - 5] {
+            let p = raster.centre(c % raster.nx, c / raster.nx);
+            let col = section_values(surf, &txs, &[p], &[surf.top(p)], &[z - 10.0, z], "jamming", -100.0, None);
+            // Rows run from the top level: row 0 is z.
+            let (a, b) = (col[0], map[c]);
+            assert!(a.is_nan() && b.is_nan() || (a - b).abs() < 1e-3, "cell {c}: section {a} against map {b}");
+        }
+        let (levels, dz) = section_levels(12.0, 95.0, 500.0, 10.0);
+        assert_eq!((levels[0], dz), (10.0, 10.0));
+        assert!(*levels.last().unwrap() >= 595.0);
+        let (wide, dz) = section_levels(0.0, 3000.0, 2000.0, 1.0);
+        assert!(wide.len() <= SECTION_MAX_LEVELS && dz > 1.0);
+    }
+
+    /// J/S on flat ground with clear line of sight is the free-space difference: jammer EIRP
+    /// (in the link's channel) − FSPL to the drone, minus operator EIRP − FSPL to the drone.
+    #[test]
+    fn js_map_matches_free_space() {
+        let dem = bp_terrain::Dem::default();
+        let surf = bp_rf::Surface::terrain(&dem);
+        let jam_at = LonLat { lon: 0.0, lat: 51.0 };
+        let launch = LonLat { lon: 0.02, lat: 51.0 };
+        let node = bp_world::archetype("jammer-omni-4band").unwrap();
+        let spot = node.radios[0].clone(); // 868 MHz, 2 MHz wide
+        assert_eq!(spot.freq_mhz, 868.0);
+        let j = JsLink { launch, operator_agl_m: 2.0, profile: "fpv-a0".into(), role: bp_sim::LinkRole::Command };
+        let (profile, link) = js_drone_link(&j).unwrap();
+        let in_band_db = 10.0 * (link.bandwidth_mhz / spot.bandwidth_mhz).log10(); // 0.5 of 2 MHz: −6 dB
+        let txs = vec![TxRadio { radio: spot.clone(), at: jam_at, height_agl_m: node.antenna_agl_m(), in_band_db }];
+        let js = JsMap { profile, link: link.clone(), launch, operator_agl_m: 2.0 };
+        let raster = bp_rf::Raster::over(BBox { west: -0.005, south: 50.995, east: 0.025, north: 51.005 }, 100.0, 40);
+        let rx = bp_rf::RxHeight::Agl(50.0);
+        let cells = raster.nx * raster.ny;
+        let mut values = combine(&quick_rasters(surf, &raster, rx, &txs), &txs, cells, "jamming", -100.0);
+        for (v, s) in values.iter_mut().zip(js.wanted(surf, &raster, rx)) {
+            *v -= s;
+        }
+        for c in [0, cells / 3, cells / 2, cells - 1] {
+            let p = raster.centre(c % raster.nx, c / raster.nx);
+            let j_dbm = spot.power_dbm() + spot.gain_dbi + in_band_db - bp_rf::fspl_db(868.0, bp_rf::distance_m(jam_at, p).max(1.0) / 1000.0);
+            let s_dbm = link.power_dbm - bp_rf::fspl_db(link.freq_mhz, bp_rf::distance_m(launch, p).max(1.0) / 1000.0);
+            assert!((f64::from(values[c]) - (j_dbm - s_dbm)).abs() < 0.01, "cell {c}: {} against {}", values[c], j_dbm - s_dbm);
+        }
+        // Breaking J/S from the link model: GNSS 43 − 10, hopping 15 − 5, fixed channel 0 − 5.
+        let by = |id: &str, role| link_breaking_js_db(&js_drone_link(&JsLink { launch, operator_agl_m: 2.0, profile: id.into(), role }).unwrap().1);
+        assert_eq!(by("fw-a2", bp_sim::LinkRole::Gnss), Some(33.0));
+        assert_eq!(by("fpv-a1", bp_sim::LinkRole::Command), Some(10.0));
+        assert_eq!(by("fpv-a0", bp_sim::LinkRole::Command), Some(-5.0));
+        assert!(js_drone_link(&JsLink { launch, operator_agl_m: 2.0, profile: "fpv-a0".into(), role: bp_sim::LinkRole::Video }).is_err());
+    }
+
     /// End to end against the live engine and the dev database (opt-in):
     ///   BP_RF_PROJECT=<project id> cargo test -p bp-app -- --ignored --nocapture coverage_e2e
     #[tokio::test]
@@ -915,6 +1357,7 @@ mod tests {
             engine: std::env::var("BP_RF_ENGINE").unwrap_or_else(|_| "sionna".into()),
             product: "rss".into(), rx_height_m: 1.5, cell_m: None,
             threshold_dbm: -90.0, max_depth: 2, diffraction: true, seed: 1, band_mhz: None, overrides: vec![], key: None,
+            rx_datum: "agl".into(), attenuation: Default::default(), js_link: None,
             samples_per_tx: std::env::var("BP_RF_SAMPLES").ok().and_then(|v| v.parse().ok()).unwrap_or(200_000),
         };
         let cache = tokio::sync::Mutex::new(None);

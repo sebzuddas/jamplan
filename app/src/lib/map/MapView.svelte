@@ -22,7 +22,8 @@
   import { moveSite, shownLayout, sitesEditable } from '../stores/opt.svelte'
   import { enableSiteDrag, sitesGeoJson } from './optSites'
   import { droneAt, sim, simTracks } from '../stores/sim.svelte'
-  import type { Point, Polygon } from 'geojson'
+  import type { LineString, Point, Polygon } from 'geojson'
+  import { section, setSectionLine } from '../stores/section.svelte'
 
   let container: HTMLDivElement
   let drawing: ReturnType<typeof enableDrawing> | null = null
@@ -133,6 +134,10 @@
           app.drawingAoi = false
           app.tool = 'select'
           void addAoi(geometry as Polygon)
+        } else if (app.drawingSection && kind === 'line') {
+          app.drawingSection = false
+          app.tool = 'select'
+          setSectionLine((geometry as LineString).coordinates)
         } else if (app.drawingLaunch && kind === 'point') {
           app.drawingLaunch = false
           app.tool = 'select'
@@ -260,6 +265,19 @@
     void features.list.length
     const data = featuresGeoJson(app.selection.kind === 'drawn' ? app.selection.id : null)
     ;(map?.getSource('user-features') as GeoJSONSource | undefined)?.setData(data)
+  })
+
+  // Cross-section line, its end labels and the height being shown.
+  $effect(() => {
+    void styleRev
+    const l = section.line
+    ;(map?.getSource('section-line') as GeoJSONSource | undefined)?.setData({
+      type: 'FeatureCollection',
+      features: l ? [
+        { type: 'Feature', geometry: { type: 'LineString', coordinates: l.map((p) => [p.lon, p.lat]) }, properties: { part: 'line' } },
+        ...l.map((p, i) => ({ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [p.lon, p.lat] }, properties: { part: 'end', label: i ? 'B' : 'A' } })),
+      ] : [],
+    })
   })
 
   // Keep-out zones (mission buffers).

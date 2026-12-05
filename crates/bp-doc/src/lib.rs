@@ -18,7 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// Version of this schema. A document with another major version is rejected with a reason (INT-010).
-pub const SCHEMA_VERSION: &str = "0.1.0";
+pub const SCHEMA_VERSION: &str = "0.2.0";
 /// The vertical datum of `height_amsl_m` (INT-012).
 pub const VERTICAL_DATUM: &str = "EGM2008";
 /// The indicative-results statement every export carries (LEG-003, INT-008).

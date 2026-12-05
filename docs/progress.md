@@ -6,7 +6,7 @@ How to use this page: work one step at a time. When a step is done, tick it, upd
 
 Requirement IDs refer to [System requirements](System%20requirements%20426956904cb68111b8d4fdba1e468dac.md). ADRs are in [adr/](adr/).
 
-## Built so far (state of the repository on 4 Dec 2026)
+## Built so far (state of the repository on 5 Dec 2026)
 
 | Area | Requirements | Code | Status |
 | --- | --- | --- | --- |
@@ -24,10 +24,14 @@ Requirement IDs refer to [System requirements](System%20requirements%20426956904
 | EGM2008 geoid: 2.5′ grid fetched once, cached, clipped per project with the terrain | INT-012, ADR-0015 | `crates/bp-store/src/layers.rs`, migration 0014, `crates/bp-app/src/layers.rs` | done (V-40 independent check outstanding) |
 | Scenario document: GeoJSON FeatureCollection + `bullet_proof`, INT-013 names, Z ellipsoidal, canonical form and hash, JSON Schema; export of the scenario, the placement and an optimised layout; import | SCN-009, SCN-010, INT-007 to INT-010, INT-012 to INT-014, ADR-0016 | `crates/bp-doc`, `crates/bp-exp/src/doc.rs`, `crates/bp-app/src/doc.rs`, `docs/schema/` | done (UI checked by type-check and build only) |
 | Headless runs: `bp` CLI (simulate, batch, export, import, schema); manifest batches on a bounded thread pool, identical output at any thread count | SIM-014 (CLI part), SIM-016, SIM-018, SCN-013 (`list` only) | `crates/bp-exp`, `crates/bp-cli` | done (worker pool, ADR-0013, not yet) |
+| Attenuation slider: flat dB or dB/km excess loss on every path, on the map, the legend and the model card; recorded with optimiser and simulation runs and in the scenario document (schema 0.2.0) | VIEW-008, V-45 | `bp_rf::Excess` on `Surface`, `CoverageSettings.attenuation`, `OptSettings`, `bp_sim::Scenario`, `RfAnalysisPanel.svelte` | done (UI checked by type-check and build only) |
+| Z slider: receiver height above ground or an AMSL level slice (masked below the surface), `[` and `]` stepping at a user-set spacing, per-level cache; 0.07 s per level on terrain and 0.40 s with buildings at 5 × 5 km, 250 × 250 cells, 4 emitters (release) | VIEW-009, V-46 | `bp_rf::RxHeight`, `received`, `assets.svelte.ts` (`stepZ`, level cache) | done (UI checked by type-check and build only) |
+| J/S map against a red drone link: jammers in the link's channel over the wanted signal from the operator at a launch site, for a drone at the Z height; command and GNSS links; contour at the link's breaking J/S | RF-002, RF-007 (map part) | `product: "js"` in `crates/bp-app/src/rf/mod.rs` (`JsMap`, `prepare`), RF panel | done (UI checked by type-check and build only) |
+| Vertical cross-section ("curtain") along a drawn line: every height from the lowest ground to 500 m above the highest, one profile sampling per column (`bp_rf::loss_levels`); height slider linked to the map's AMSL slice, readout along the level, hover values | VIEW-002 (partial) | `cross_section` command, `app/src/lib/panels/CrossSection.svelte`, `stores/section.svelte.ts` | done (UI checked by type-check and build only) |
 | Sionna RT adapter and container | RF-016 | `crates/bp-adapt-sionna`, `engines/sionna` | deferred (ADR-0009) |
 | Svelte front end: 2D and 3D map, toolbar, panels | VIEW | `app/src` | partial |
 
-**Not built yet:** NSGA; the bundled store (STO-001); the worker pool (ADR-0013); schema migration between major versions (INT-010); optimiser settings typed in the document; native P.1812 or ITM propagation (RF-024); blue vehicles, convoys and weather; campaign levels (THR-009 to THR-016); A6 swarms.
+**Not built yet:** NSGA; the bundled store (STO-001); power supply (PWR-002 to PWR-006, PWR-010, PWR-016); the physics library (PHY-001 to PHY-008); node and slot designs (JAM-017 to JAM-022); the worker pool (ADR-0013); schema migration between major versions (INT-010); optimiser settings typed in the document; native P.1812 or ITM propagation (RF-024); blue vehicles, convoys and weather; campaign levels (THR-009 to THR-016); A6 swarms.
 
 The architecture page's "Status at 30 Nov 2026" lists an NSGA-II optimiser, MuJoCo backends, Monte Carlo and a learning environment. None of these are in this repository, so treat that list as out of date.
 
@@ -79,9 +83,10 @@ Keep the reception grid coarse at first, around 50 × 50 points per AoI. Each ev
 
 ## Queued next
 
-Proposed order after the 5 Dec 2026 requirements (v2.5); Seb to confirm or reorder.
+Proposed order after the 5 Dec 2026 requirements (v2.5); Seb to confirm or reorder. Blue vehicles are deferred (Seb, 5 Dec 2026). VIEW-008 and VIEW-009 were built on 5 Dec 2026 (log below).
 
-1. **Attenuation slider (VIEW-008)** and **height "Z" slider (VIEW-009)**, added to the requirements on 4 Dec 2026. VIEW-008 is one extra loss term in `bp_rf::received`, recorded in run settings and applied by the optimiser and the simulation when set. VIEW-009 is mostly UI: `rx_height_m` already exists in `CoverageSettings`; it adds the AMSL slice and a per-level cache.
+0. **Hand-check pass in the running app** of everything marked "UI checked by type-check and build only", fixing what breaks. Needs the dev sites recreated first (the dev database volume was found empty on 5 Dec 2026).
+1. **Power supply (PWR-002 to PWR-006, PWR-010, PWR-016):** power stations, generators, batteries, cable runs, unmet draw and endurance; the last P1 acceptance item that needs no new decision.
 2. **Physical consistency foundation (PHY-001 to PHY-008):** a pure `bp-phys` crate with unit-typed quantities and the equation register's first equations, each with its oracle test (PHY-008). Then fix the audit findings in [Physics model and governing equations](Physics%20model%20and%20governing%20equations.md), section 2:
    - A1: check derived values on import (V-47).
    - A2: gain against beamwidth (V-48).
@@ -318,3 +323,13 @@ Proposed order after the 5 Dec 2026 requirements (v2.5); Seb to confirm or reord
     - New section 6a: inventory and budget constraints; joint assignment; distinct alternatives and how to find them; three levels of node design, with synthesis as a bilevel search and RL as the outer loop.
     - The layering credit is now linear in power and capped at the requirement, which keeps it submodular. A hard threshold is not, because two weak jammers can cross it together.
   - **Other pages:** the gaps page has G13 to G16; the architecture page has D30 to D33 and new data-model rows; the ConOps DRM-0300 thread is updated.
+- **5 Dec 2026, repository, README, attenuation and Z sliders, J/S map, cross-section:**
+  - **Repository:** the remote is now `https://github.com/sebzuddas/bullet-proof.git`. The work since 2 Dec is committed: ignore rules, docs v2.5, and one code commit (the simulation, the scenario document and the CLI share `Cargo.toml`, `main.rs` and `types.ts`, so feature-by-feature commits would not build). **Push refused:** the new GitHub repository was created with SHA-256 objects and this repository is SHA-1; recreate it on GitHub with the default format, then `git push -u origin main`.
+  - **README** at the root: prerequisites, quick start (`just setup`, `just dev`), environment variables, tests, CLI, repository map, platform status.
+  - **Propagation (`bp-rf`):** `Excess` (flat dB + dB/km over the path) on `Surface`, so the optimiser (`Problem::new`) and the simulation (`Sim::new`) apply a run's value with no other change; `RxHeight::{Agl, Amsl}`; `path_loss_amsl`; `loss_levels` samples a profile once for every receiver height. Tests: V-45, V-46 (a ridge cleared at the height the geometry predicts; AMSL below ground masked; AMSL above ground equals AGL), `loss_levels` against single paths.
+  - **Map:** `CoverageSettings` gains `rx_datum`, `attenuation` and `js_link`; the model card states the receiver datum, the excess loss and that antennas are isotropic in elevation (power overhead of a node is overstated). Sionna refuses AMSL and J/S and applies the excess per path after the solve. Results carry the site's ground range for the AMSL slider.
+  - **J/S:** J sums the jammers in the drone link's own channel (in-band share as in the simulation); S is the operator's EIRP minus the Quick path loss from the launch site, or the fixed GNSS level; the drone's receive gain cancels. The default contour is the link's breaking J/S (processing gain − lowest SINR50): 33 dB GNSS, 10 dB hopping command, −5 dB fixed-channel command. Video is refused (received at the operator). Test against free space.
+  - **Cross-section:** up to 300 columns × 400 levels; recomputed only when the line, band, product, nodes, threshold or excess change, never on scrolling. Test: a curtain column equals the map at the same point and level.
+  - **Runs:** `OptSettings.attenuation` and `Scenario.attenuation` (serde default 0, so stored runs and documents load unchanged); scenario schema 0.2.0 (0.1.0 documents still import).
+  - **Verified:** `cargo test --workspace` passes with the database connected and nothing skipped; clippy clean apart from the existing `terrarium.rs` warning; `npm run check` 0 errors; `npm run build` succeeds. Release timing: 0.073 s per level on terrain, 0.395 s with buildings.
+  - **Not verified:** the real-site e2e tests (`placement_e2e`, `sim_e2e`, `doc_roundtrip_e2e`, `coverage_e2e`) and every new UI piece in the running app. The dev database volume was recreated empty (created 5 Dec 2026 18:47 UTC on `just db-up`; the earlier volume was already gone, most likely in one of this week's Docker Desktop resets), so the dev sites must be made again first.

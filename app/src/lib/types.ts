@@ -115,6 +115,38 @@ export interface CoverageSettings {
   band_mhz?: [number, number] | null
   overrides?: { node: string; lon: number; lat: number }[]
   key?: string | null
+  /** Datum of rx_height_m (VIEW-009): above the surface, or a level slice above mean sea level. */
+  rx_datum: RxDatum
+  /** User-set excess loss (VIEW-008). */
+  attenuation: Excess
+  /** The red link a `js` map is for. */
+  js_link?: JsLink | null
+}
+export type RxDatum = 'agl' | 'amsl'
+/** Excess path loss: flat dB on every path plus dB/km over the path length. Not a weather model. */
+export interface Excess { flat_db: number; db_per_km: number }
+/** A red drone link for the J/S map: operator at a launch site, drone at each cell. */
+export interface JsLink { launch: LonLat; operator_agl_m?: number; profile: string; role: 'command' | 'gnss' }
+/** A vertical cross-section ("curtain") along a line: distance × height AMSL. */
+export interface CrossSection {
+  product: string
+  unit: 'dBm' | 'dB'
+  threshold_dbm: number
+  a: LonLat
+  b: LonLat
+  length_m: number
+  nx: number
+  ny: number
+  z_min_m: number
+  z_max_m: number
+  dz_m: number
+  ground_m: number[]
+  /** Row-major from the top level; null below ground or where nothing arrives. */
+  values: (number | null)[]
+  image_png_b64: string
+  model_card: [string, string][]
+  warnings: string[]
+  timing_s: number
 }
 export interface CoverageResult {
   project: string
@@ -134,11 +166,13 @@ export interface CoverageResult {
   warnings: string[]
   timing_s: number
   image_png_b64: string
+  /** Lowest and highest terrain over the site [m AMSL]. */
+  ground_m: [number, number] | null
 }
 export interface Preview { product: 'comms' | 'jamming'; bounds: BBox; above: number; image_png_b64: string }
 
 /** rss: strongest comms radio; total: all emitters (linear sum); sinr: best comms / (others + noise); jamming: jammers summed. */
-export type Product = 'rss' | 'total' | 'sinr' | 'jamming'
+export type Product = 'rss' | 'total' | 'sinr' | 'jamming' | 'js'
 export interface AoiStats { layer_id: string; name: string; cells: number; above: number; above_minus10: number; above_plus10: number; min: number }
 export interface StoredBand { id: string; name: string; lo_mhz: number; hi_mhz: number }
 
@@ -156,6 +190,8 @@ export interface OptSettings {
   points_per_side: number
   pso: PsoSettings
   siting: SitingSettings
+  /** Excess loss applied to the run (VIEW-008); taken from the RF panel's slider. */
+  attenuation?: Excess
 }
 /** How sites are judged beyond coverage (OPT-020). */
 export interface SitingSettings {
@@ -236,6 +272,8 @@ export interface Scenario {
   physics_hz: number
   rf_hz: number
   operator_agl_m: number
+  /** Excess loss applied to every link (VIEW-008); taken from the RF panel's slider. */
+  attenuation?: Excess
 }
 export interface SimSettings { scenario: Scenario; trials: number; seed: number; record_trials: number }
 export type Autonomy = 'A0' | 'A1' | 'A2' | 'A3' | 'A4' | 'A5'

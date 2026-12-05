@@ -43,7 +43,7 @@ export const importLayer = (project: string, filename: string, bytes: Uint8Array
   invoke<ImportReport[]>('import_layer', bytes, { headers: { 'x-project': project, 'x-filename': encodeURIComponent(filename) } })
 
 // ---- RF
-import type { Archetype, CoverageResult, CoverageSettings, EngineHealth, NodeSpec, Preview, RfNode } from './types'
+import type { Archetype, CoverageResult, CoverageSettings, CrossSection, EngineHealth, LonLat, NodeSpec, Preview, RfNode } from './types'
 export const listArchetypes = () => invoke<Archetype[]>('list_archetypes')
 export const listNodes = (project: string) => invoke<RfNode[]>('list_nodes', { project })
 export const createNode = (project: string, archetype: string, lon: number, lat: number) =>
@@ -56,6 +56,9 @@ export const deleteNode = (id: string) => invoke<void>('delete_node', { id })
 export const engineStatus = () => invoke<EngineHealth>('engine_status')
 export const computeCoverage = (project: string, settings: CoverageSettings) =>
   invoke<CoverageResult>('compute_coverage', { project, settings })
+/** Coverage along a line at every height (vertical cross-section); Quick model. */
+export const crossSection = (project: string, settings: CoverageSettings, a: LonLat, b: LonLat, aboveM?: number, dzM?: number) =>
+  invoke<CrossSection>('cross_section', { project, settings, a, b, aboveM, dzM })
 export const coverageAt = (project: string, key: string | null, lon: number, lat: number) => invoke<number | null>('coverage_at', { project, key, lon, lat })
 export const onRfProgress = (cb: (p: { stage: string; message: string }) => void) =>
   listen<{ stage: string; message: string }>('rf_progress', (e) => cb(e.payload))

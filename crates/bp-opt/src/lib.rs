@@ -143,6 +143,7 @@ mod tests {
             k,
             points_per_side: points,
             siting: Siting::default(),
+            attenuation: bp_rf::Excess::default(),
         }
     }
     fn at_centre(on: bool) -> Vec<Site> {

@@ -54,7 +54,7 @@ export const panelIdOf = (mapLayerId: string) =>
   Object.entries(bindings).find(([, parts]) => parts.some((p) => p.id === mapLayerId))?.[0]
 
 /** Sketch layers (and the optimised layout) are always drawn on top of everything. */
-export const SKETCH_LAYERS = ['sim-track', 'sim-operator', 'sim-drone', 'opt-site', 'sketch-fill', 'sketch-line', 'sketch-vertex', 'vertex-edit-fill', 'vertex-edit-line', 'vertex-edit-mid', 'vertex-edit-vertex']
+export const SKETCH_LAYERS = ['sim-track', 'sim-operator', 'sim-drone', 'opt-site', 'section-line', 'section-end', 'sketch-fill', 'sketch-line', 'sketch-vertex', 'vertex-edit-fill', 'vertex-edit-line', 'vertex-edit-mid', 'vertex-edit-vertex']
 
 const USER_IDS = (g: string) => [`${g}-point`, `${g}-line`, `${g}-outline`, `${g}-area`]
 /** 1x1 transparent PNG: the coverage image before anything is computed. */
@@ -100,6 +100,7 @@ export function buildStyle(p: Project | null): StyleSpecification {
     'rf-nodes': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     keepout: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'opt-layout': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+    'section-line': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'sim-tracks': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'sim-drones': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     'rf-preview': { type: 'image', url: BLANK_PNG, coordinates: corners(p.bbox) },
@@ -154,6 +155,13 @@ export function buildStyle(p: Project | null): StyleSpecification {
       paint: { 'circle-radius': 6, 'circle-stroke-color': ['case', ['get', 'inertial'], '#ff9500', '#111111'], 'circle-stroke-width': 1.5,
                'circle-color': ['match', ['get', 'state'], 'flying', '#30d158', 'jammed', '#bf5af2', 'autonomous', '#ff9500',
                                 'holding', '#ffd400', 'leaked', '#ff3b30', '#8e8e93'] } },
+    // Vertical cross-section line (A to B).
+    { id: 'section-line', type: 'line', source: 'section-line', filter: ['==', ['get', 'part'], 'line'],
+      paint: { 'line-color': '#ffffff', 'line-width': 2.5, 'line-dasharray': [3, 1.5] } },
+    // No glyphs offline, so A is a filled white marker and B a dark one (as in the panel).
+    { id: 'section-end', type: 'circle', source: 'section-line', filter: ['==', ['get', 'part'], 'end'],
+      paint: { 'circle-radius': 6, 'circle-color': ['match', ['get', 'label'], 'A', '#ffffff', '#111111'],
+               'circle-stroke-color': ['match', ['get', 'label'], 'A', '#111111', '#ffffff'], 'circle-stroke-width': 2 } },
     // Optimised layout (not yet saved as nodes): hollow amber markers.
     { id: 'opt-site', type: 'circle', source: 'opt-layout',
       paint: { 'circle-radius': 8, 'circle-color': 'rgba(255,170,0,0.25)', 'circle-stroke-color': '#ffaa00', 'circle-stroke-width': 2.5 } },

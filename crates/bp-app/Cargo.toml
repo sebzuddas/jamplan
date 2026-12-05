@@ -29,6 +29,7 @@ bp-world.workspace = true
 bp-rf.workspace = true
 bp-opt.workspace = true
 bp-sim.workspace = true
+rayon.workspace = true
 bp-doc.workspace = true
 bp-exp.workspace = true
 bp-adapt-sionna.workspace = true

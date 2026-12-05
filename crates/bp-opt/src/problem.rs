@@ -62,6 +62,8 @@ pub struct Spec {
     pub points_per_side: usize,
     /// Roofs, power and trees (OPT-020).
     pub siting: Siting,
+    /// User-set excess loss on every path (VIEW-008); applied to the surface the problem uses.
+    pub attenuation: bp_rf::Excess,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,7 +154,11 @@ impl<'a> Problem<'a> {
             }
             areas.push(AreaInfo { id: area.id.clone(), name: area.name.clone(), points: count, spacing_m: raster.cell_size_m() });
         }
+        if let Some(e) = spec.attenuation.problem() {
+            return Err(e);
+        }
         let field = SiteField::new(spec.region, &spec.siting);
+        let surface = surface.with_excess(spec.attenuation);
         Ok(Self { surface, spec, points, point_area, areas, field })
     }
 

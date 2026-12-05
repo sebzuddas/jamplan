@@ -168,6 +168,9 @@
       {:else}
         <button class="primary" onclick={runSimulation} disabled={!hasTarget} title={hasTarget ? 'Run the Monte Carlo trials' : 'Add an asset or area of interest first'}>Run</button>
         {#if !hasTarget}<span class="muted">Add an asset or area of interest first.</span>{/if}
+        {#if assets.settings.attenuation.flat_db || assets.settings.attenuation.db_per_km}
+          <span class="muted" title="Set in RF analysis → Excess loss; recorded with the run">excess loss {assets.settings.attenuation.flat_db ? `${assets.settings.attenuation.flat_db} dB` : `${assets.settings.attenuation.db_per_km} dB/km`} applies</span>
+        {/if}
       {/if}
     </div>
     {#if sim.running && sim.progress}

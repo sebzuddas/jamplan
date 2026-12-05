@@ -268,6 +268,7 @@ dependencies = [
  "bp-world",
  "earcutr",
  "png 0.17.16",
+ "rayon",
  "serde",
  "serde_json",
  "tauri",
@@ -365,6 +366,8 @@ dependencies = [
  "bp-geo",
  "bp-terrain",
  "rayon",
+ "schemars 0.8.22",
+ "serde",
 ]
 
 [[package]]

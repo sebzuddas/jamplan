@@ -103,6 +103,9 @@
         <button class="primary" onclick={runOptimiser} disabled={!hasAoi || !assets.archetypes.length}
           title={hasAoi ? 'Find node positions that cover the areas of interest' : 'Add an area of interest first'}>Run</button>
         {#if !hasAoi}<span class="muted">Add an area of interest first.</span>{/if}
+        {#if assets.settings.attenuation.flat_db || assets.settings.attenuation.db_per_km}
+          <span class="muted" title="Set in RF analysis → Excess loss; recorded with the run">excess loss {assets.settings.attenuation.flat_db ? `${assets.settings.attenuation.flat_db} dB` : `${assets.settings.attenuation.db_per_km} dB/km`} applies</span>
+        {/if}
       {/if}
     </div>
     {#if opt.running && opt.progress}

@@ -156,6 +156,7 @@ fn main() {
             rf::compute_coverage,
             rf::coverage_at,
             rf::preview_node,
+            rf::cross_section,
             rf::list_bands,
             rf::create_band,
             rf::delete_band,

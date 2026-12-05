@@ -4,6 +4,7 @@
 import { cancelSimulation, deleteRun, droneProfiles, listSimRuns, onSimProgress, simTrace, simulate } from '../ipc'
 import type { DroneProfile, SimEvent, SimProgress, SimRun, SimSample, SimSettings, SimWave } from '../types'
 import { app } from './app.svelte'
+import { assets } from './assets.svelte'
 
 /** Waves whose origin the user chose by hand; every other wave follows the launch sites. */
 const originChosen = new WeakSet<SimWave>()
@@ -124,7 +125,10 @@ export async function runSimulation() {
     if (!sim.progress || pr.done > sim.progress.done) sim.progress = pr
   })
   try {
-    const run = await simulate(p.id, $state.snapshot(sim.settings))
+    // The RF panel's excess-loss slider applies to every link and is recorded with the run (VIEW-008).
+    const settings = $state.snapshot(sim.settings)
+    settings.scenario.attenuation = $state.snapshot(assets.settings.attenuation)
+    const run = await simulate(p.id, settings)
     if (app.project?.id === p.id) {
       await loadSimRuns(p.id)
       await selectSimRun(run.id)
