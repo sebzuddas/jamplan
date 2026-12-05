@@ -17,6 +17,9 @@ File name: `NNNN-short-title.md`. Status is one of Proposed, Accepted, Supersede
 | [0011](0011-vehicle-dynamics.md) | Native Rust vehicle models; JSBSim and MuJoCo deferred | Accepted, 1 Dec 2026 |
 | [0012](0012-compute-cpu-first-wgpu.md) | CPU first, `wgpu` for integrated GPUs, no CUDA | Accepted, 1 Dec 2026 |
 | [0013](0013-worker-process-pool.md) | Pool of long-lived worker processes for runs | Accepted, 1 Dec 2026 |
+| [0014](0014-simulation-core.md) | Simulation core: in-process engines on one fixed-step, multi-rate clock | Accepted, 2 Dec 2026 |
+| [0015](0015-geoid-grid.md) | EGM2008 geoid grid fetched once, cached and clipped per project | Accepted, 4 Dec 2026 |
+| [0016](0016-scenario-document-and-headless-crates.md) | Scenario document, headless crates (`bp-doc`, `bp-exp`, `bp-cli`) and their dependencies; amends A35 | Accepted, 4 Dec 2026 |
 
 ADRs 0001, 0003 to 0005 are not referenced in the docs or code. If 0002, 0006 and 0007 exist elsewhere (for example in Notion), copy them here so the chain of supersession is complete.
 

@@ -1,0 +1,893 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "AntennaProps": {
+      "description": "One antenna (radio) of a node, in RF-planning units (INT-013).",
+      "properties": {
+        "azimuth_deg": {
+          "description": "Boresight, degrees clockwise from true north.",
+          "format": "double",
+          "type": "number"
+        },
+        "bw_mhz": {
+          "format": "double",
+          "type": "number"
+        },
+        "efficiency": {
+          "description": "Amplifier efficiency (radiated / drawn).",
+          "format": "double",
+          "type": "number"
+        },
+        "eirp_dbm": {
+          "description": "Transmit power plus antenna gain [dBm].",
+          "format": "double",
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "freq_mhz": {
+          "format": "double",
+          "type": "number"
+        },
+        "function": {
+          "$ref": "#/definitions/Function"
+        },
+        "gain_dbi": {
+          "format": "double",
+          "type": "number"
+        },
+        "hbw_deg": {
+          "description": "Horizontal half-power beamwidth [degrees]; 360 for omni.",
+          "format": "double",
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pattern": {
+          "description": "`omni` or `sector`.",
+          "type": "string"
+        },
+        "required_sinr_db": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/definitions/Role"
+        },
+        "strategy": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Strategy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tx_power_dbm": {
+          "format": "double",
+          "type": "number"
+        },
+        "tx_power_max_w": {
+          "format": "double",
+          "type": "number"
+        },
+        "tx_power_w": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "azimuth_deg",
+        "bw_mhz",
+        "efficiency",
+        "eirp_dbm",
+        "enabled",
+        "freq_mhz",
+        "function",
+        "gain_dbi",
+        "hbw_deg",
+        "name",
+        "pattern",
+        "role",
+        "tx_power_dbm",
+        "tx_power_max_w",
+        "tx_power_w"
+      ],
+      "type": "object"
+    },
+    "BulletProof": {
+      "description": "The non-spatial configuration.",
+      "properties": {
+        "optimiser": {
+          "description": "Placement optimiser settings, as the app stores them (typed in a later slice)."
+        },
+        "scenario": {
+          "$ref": "#/definitions/ScenarioId"
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "simulation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SimSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "terrain": {
+          "$ref": "#/definitions/Terrain"
+        }
+      },
+      "required": [
+        "scenario",
+        "schema_version",
+        "terrain"
+      ],
+      "type": "object"
+    },
+    "DocProperties": {
+      "properties": {
+        "fidelity": {
+          "description": "Fidelity mode of any results it carries (SIM-008).",
+          "type": "string"
+        },
+        "generated_at": {
+          "description": "When the document was written (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "scenario_hash": {
+          "description": "SHA-256 of the canonical document without `results`, `provenance` and this field.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "software": {
+          "description": "Software name and version.",
+          "type": "string"
+        },
+        "statement": {
+          "description": "LEG-003.",
+          "type": "string"
+        },
+        "vertical_datum": {
+          "description": "Datum of every `height_amsl_m` (EGM2008). Z coordinates are ellipsoidal (WGS84).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fidelity",
+        "generated_at",
+        "schema_version",
+        "software",
+        "statement",
+        "vertical_datum"
+      ],
+      "type": "object"
+    },
+    "Feature": {
+      "properties": {
+        "geometry": {
+          "$ref": "#/definitions/Geometry"
+        },
+        "id": {
+          "description": "Stable id (the store's id when exported).",
+          "type": "string"
+        },
+        "properties": {
+          "$ref": "#/definitions/Properties"
+        },
+        "type": {
+          "$ref": "#/definitions/FeatureType"
+        }
+      },
+      "required": [
+        "geometry",
+        "id",
+        "properties",
+        "type"
+      ],
+      "type": "object"
+    },
+    "FeatureCollection": {
+      "enum": [
+        "FeatureCollection"
+      ],
+      "type": "string"
+    },
+    "FeatureType": {
+      "enum": [
+        "Feature"
+      ],
+      "type": "string"
+    },
+    "Function": {
+      "enum": [
+        "comms",
+        "jam"
+      ],
+      "type": "string"
+    },
+    "Geometry": {
+      "description": "GeoJSON geometry, positions as [longitude, latitude] or [longitude, latitude, height].",
+      "oneOf": [
+        {
+          "properties": {
+            "coordinates": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": {
+              "enum": [
+                "Point"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "coordinates",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "coordinates": {
+              "items": {
+                "items": {
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "type": {
+              "enum": [
+                "Polygon"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "coordinates",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "coordinates": {
+              "items": {
+                "items": {
+                  "items": {
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "type": {
+              "enum": [
+                "MultiPolygon"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "coordinates",
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Group": {
+      "description": "A group of identical drones in a wave.",
+      "properties": {
+        "count": {
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "profile": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "count",
+        "profile"
+      ],
+      "type": "object"
+    },
+    "Origin": {
+      "description": "Where a wave's drones (and their operators) launch from.",
+      "oneOf": [
+        {
+          "description": "Threat directions: `distance_m` out from the assets along the wave's bearings. Use these when the real launch points lie outside the site (terrain beyond it is extrapolated).",
+          "enum": [
+            "directions"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Launch sites marked on the map (layers with the `launch` role), taken in turn.",
+          "enum": [
+            "sites"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "PlatformKind": {
+      "enum": [
+        "mast",
+        "vehicle",
+        "airborne"
+      ],
+      "type": "string"
+    },
+    "Properties": {
+      "description": "What a feature is, and its properties.",
+      "oneOf": [
+        {
+          "description": "An RF node: a Point whose Z is the antenna's ellipsoidal height (INT-012).",
+          "properties": {
+            "antennas": {
+              "items": {
+                "$ref": "#/definitions/AntennaProps"
+              },
+              "type": "array"
+            },
+            "archetype": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "height_agl_m": {
+              "description": "Antenna height above ground: mount plus mast [m].",
+              "format": "double",
+              "type": "number"
+            },
+            "height_amsl_m": {
+              "description": "Antenna height above mean sea level (EGM2008) [m].",
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "enum": [
+                "rf_node"
+              ],
+              "type": "string"
+            },
+            "mast_m": {
+              "description": "Mast: antenna height above the mount [m].",
+              "format": "double",
+              "type": "number"
+            },
+            "max_mast_m": {
+              "description": "Highest mast the platform carries [m] (JAM-014).",
+              "format": "double",
+              "type": "number"
+            },
+            "mount_m": {
+              "description": "Structure the node stands on, such as a roof [m]; 0 on the ground.",
+              "format": "double",
+              "type": "number"
+            },
+            "name": {
+              "type": "string"
+            },
+            "overhead_w": {
+              "format": "double",
+              "type": "number"
+            },
+            "platform": {
+              "$ref": "#/definitions/PlatformKind"
+            },
+            "power_budget_w": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "antennas",
+            "height_agl_m",
+            "height_amsl_m",
+            "kind",
+            "mast_m",
+            "max_mast_m",
+            "mount_m",
+            "name",
+            "overhead_w",
+            "platform",
+            "power_budget_w"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An area of interest or a protected asset.",
+          "properties": {
+            "buffer_m": {
+              "description": "Keep-out buffer around it [m].",
+              "format": "double",
+              "type": "number"
+            },
+            "keepout": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/Geometry"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A keep-out zone edited by hand; absent when it is generated from the buffer."
+            },
+            "kind": {
+              "enum": [
+                "aoi"
+              ],
+              "type": "string"
+            },
+            "layer": {
+              "description": "The layer it belongs to.",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "buffer_m",
+            "kind",
+            "layer",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An area of interest or a protected asset.",
+          "properties": {
+            "buffer_m": {
+              "description": "Keep-out buffer around it [m].",
+              "format": "double",
+              "type": "number"
+            },
+            "keepout": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/Geometry"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A keep-out zone edited by hand; absent when it is generated from the buffer."
+            },
+            "kind": {
+              "enum": [
+                "asset"
+              ],
+              "type": "string"
+            },
+            "layer": {
+              "description": "The layer it belongs to.",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "buffer_m",
+            "kind",
+            "layer",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A drone launch site.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "launch_site"
+              ],
+              "type": "string"
+            },
+            "layer": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "layer",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Role": {
+      "description": "The link class an antenna provides or denies. A planning label only: it does not change the physics, which depend on band, power, gain and strategy (JAM-010).",
+      "enum": [
+        "provide_c2",
+        "provide_data",
+        "provide_relay",
+        "deny_command",
+        "deny_video",
+        "deny_navigation",
+        "deny_mesh",
+        "unassigned"
+      ],
+      "type": "string"
+    },
+    "Scenario": {
+      "properties": {
+        "duration_s": {
+          "default": 600.0,
+          "format": "double",
+          "type": "number"
+        },
+        "operator_agl_m": {
+          "default": 2.0,
+          "description": "Operator antenna height above ground [m].",
+          "format": "double",
+          "type": "number"
+        },
+        "physics_hz": {
+          "default": 20.0,
+          "format": "double",
+          "type": "number"
+        },
+        "rf_hz": {
+          "default": 2.0,
+          "format": "double",
+          "type": "number"
+        },
+        "standoff_m": {
+          "default": 100.0,
+          "description": "A drone within this distance of a protected asset has leaked [m].",
+          "format": "double",
+          "type": "number"
+        },
+        "waves": {
+          "default": [
+            {
+              "altitude_agl_m": null,
+              "bearing_deg": 0.0,
+              "bearings": 1,
+              "distance_m": 3000.0,
+              "groups": [
+                {
+                  "count": 2,
+                  "profile": "fpv-a0"
+                }
+              ],
+              "jitter_deg": 10.0,
+              "origin": "directions",
+              "site_jitter_m": 30.0,
+              "sites": [],
+              "spacing_s": 10.0,
+              "speed_m_s": null,
+              "spread_deg": 90.0,
+              "start_s": 0.0
+            }
+          ],
+          "items": {
+            "$ref": "#/definitions/Wave"
+          },
+          "type": "array"
+        },
+        "wind_from_deg": {
+          "default": 270.0,
+          "description": "Direction the wind blows from, degrees clockwise from north.",
+          "format": "double",
+          "type": "number"
+        },
+        "wind_m_s": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioId": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SimSettings": {
+      "description": "What a simulation run is: the scenario, how many Monte Carlo trials, the seed, and how many trials keep full traces. The same in the app, the scenario document and the CLI.",
+      "properties": {
+        "record_trials": {
+          "description": "The first this many trials keep full traces for replay (S2: the rest keep scores only).",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "scenario": {
+          "$ref": "#/definitions/Scenario"
+        },
+        "seed": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "trials": {
+          "description": "Monte Carlo trials (SIM-004).",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "record_trials",
+        "scenario",
+        "seed",
+        "trials"
+      ],
+      "type": "object"
+    },
+    "Strategy": {
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "enum": [
+                "spot"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "enum": [
+                "barrage"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sweeps its bandwidth across a wider span [MHz].",
+          "properties": {
+            "span_mhz": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "enum": [
+                "sweep"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "span_mhz",
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Terrain": {
+      "description": "Where the terrain comes from and the site it covers.",
+      "properties": {
+        "bbox": {
+          "description": "Site extent [west, south, east, north], degrees.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "project_id": {
+          "description": "The local project holding the terrain, if any (the CLI uses it to find the DEM).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Terrain source, e.g. \"Copernicus GLO-30\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bbox",
+        "source"
+      ],
+      "type": "object"
+    },
+    "Wave": {
+      "description": "A wave (THR-008), launching one drone every `spacing_s`, from either: - **directions**: `distance_m` out along `bearings` threat bearings spread evenly over `spread_deg` around `bearing_deg` (direction from the assets), with bearing (± `jitter_deg`) and distance (±10 %) randomised; or - **sites**: the launch sites in turn (all, or those named in `sites`), each launch offset randomly by up to `site_jitter_m`.\n\nLaunch times are randomised too, all from the trial seed (THR-006).",
+      "properties": {
+        "altitude_agl_m": {
+          "default": null,
+          "description": "Overrides the profiles' cruise height above ground [m].",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "bearing_deg": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        },
+        "bearings": {
+          "default": 1,
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "distance_m": {
+          "default": 3000.0,
+          "format": "double",
+          "type": "number"
+        },
+        "groups": {
+          "default": [
+            {
+              "count": 2,
+              "profile": "fpv-a0"
+            }
+          ],
+          "items": {
+            "$ref": "#/definitions/Group"
+          },
+          "type": "array"
+        },
+        "jitter_deg": {
+          "default": 10.0,
+          "format": "double",
+          "type": "number"
+        },
+        "origin": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Origin"
+            }
+          ],
+          "default": "directions"
+        },
+        "site_jitter_m": {
+          "default": 30.0,
+          "format": "double",
+          "type": "number"
+        },
+        "sites": {
+          "default": [],
+          "description": "Sites origin: names of the launch sites to use; empty means every launch site.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "spacing_s": {
+          "default": 10.0,
+          "format": "double",
+          "type": "number"
+        },
+        "speed_m_s": {
+          "default": null,
+          "description": "Overrides the profiles' cruise speed [m/s].",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "spread_deg": {
+          "default": 90.0,
+          "format": "double",
+          "type": "number"
+        },
+        "start_s": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "A scenario document: config, plan and output share this one schema.",
+  "properties": {
+    "bullet_proof": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/BulletProof"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Non-spatial configuration. Absent in a placement-only export (INT-014)."
+    },
+    "features": {
+      "items": {
+        "$ref": "#/definitions/Feature"
+      },
+      "type": "array"
+    },
+    "properties": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/DocProperties"
+        }
+      ],
+      "description": "Datum, versions, time, fidelity, statement and hash (INT-008)."
+    },
+    "provenance": {
+      "description": "Added on output; ignored on load."
+    },
+    "results": {
+      "description": "Added on output; ignored on load."
+    },
+    "type": {
+      "$ref": "#/definitions/FeatureCollection"
+    }
+  },
+  "required": [
+    "features",
+    "properties",
+    "type"
+  ],
+  "title": "Document",
+  "type": "object"
+}

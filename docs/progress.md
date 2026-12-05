@@ -1,12 +1,12 @@
 # Build progress
 
-**Last updated:** 1 Dec 2026
+**Last updated:** 5 Dec 2026
 
 How to use this page: work one step at a time. When a step is done, tick it, update the "Built so far" table if a requirement moved, and add a dated line to the log at the bottom. When the current component is finished, move it into "Built so far" and promote the next item from "Queued next".
 
 Requirement IDs refer to [System requirements](System%20requirements%20426956904cb68111b8d4fdba1e468dac.md). ADRs are in [adr/](adr/).
 
-## Built so far (state of the repository on 1 Dec 2026)
+## Built so far (state of the repository on 4 Dec 2026)
 
 | Area | Requirements | Code | Status |
 | --- | --- | --- | --- |
@@ -19,104 +19,89 @@ Requirement IDs refer to [System requirements](System%20requirements%20426956904
 | Live coverage maps: RSS, total, SINR, jamming; user bands; node preview | RF-013, JAM-013 | `crates/bp-app/src/rf/mod.rs` | partial (no per-link receivers or link parameters yet) |
 | Store: PostgreSQL 17 with PostGIS 3.7 and TimescaleDB 2.32 in Docker Compose, 11 sqlx migrations; experiment, run and job tables and the `opt_iteration` hypertable | ADR-0002, ADR-0008, STO-002, STO-004 (optimiser runs only) | `docker/compose.yml`, `crates/bp-store` (`runs.rs`, migration 0011) | partial (not bundled; job table not used yet) |
 | Placement optimiser: coverage problem over AoI reception points, weighted fitness with keep-out penalty, seeded PSO behind `Objective` and `Optimiser`; run panel with live progress, convergence plot, per-AoI table, past runs and Save as nodes | OPT-014, OPT-015, OPT-016, OPT-021 (coverage part), SIM-013, SIM-016 | `crates/bp-opt`, `crates/bp-app/src/opt.rs`, `app/src/lib/panels/OptimisePanel.svelte`, `app/src/lib/stores/opt.svelte.ts` | done (UI checked by type-check and build only) |
+| Drone-wave simulation with jamming: FPV and fixed-wing drones (A0 to A5), link model with FM capture and digital rate steps, link-loss responses, seeded Monte Carlo with P(protect), traces in a hypertable, Simulate panel and replay bar | THR-001 to THR-004, THR-006, THR-008, THR-013, THR-015, VEH-007, VEH-008, RF-002 to RF-006, RF-027 to RF-029, SIM-002, SIM-004, SIM-005, SIM-007, SIM-013, SIM-016, MIS-001, VIEW-005, VIEW-007 (first slices) | `crates/bp-sim`, `crates/bp-app/src/sim.rs`, `crates/bp-store/src/sim.rs`, migration 0012, `app/src/lib/panels/SimulatePanel.svelte`, `ReplayBar.svelte`, `app/src/lib/stores/sim.svelte.ts`, ADR-0014 | done (UI checked by type-check and build only) |
+| Reactive drone routing: seeded weave waypoints, detour on sensed J/N with side probing and memory of hot areas; no prior knowledge of jammers | THR-012 (partial); THR-017 and THR-018 not modelled | `crates/bp-sim/src/drone.rs` (`Nav`, `Avoid`), `engine.rs` | done |
+| EGM2008 geoid: 2.5′ grid fetched once, cached, clipped per project with the terrain | INT-012, ADR-0015 | `crates/bp-store/src/layers.rs`, migration 0014, `crates/bp-app/src/layers.rs` | done (V-40 independent check outstanding) |
+| Scenario document: GeoJSON FeatureCollection + `bullet_proof`, INT-013 names, Z ellipsoidal, canonical form and hash, JSON Schema; export of the scenario, the placement and an optimised layout; import | SCN-009, SCN-010, INT-007 to INT-010, INT-012 to INT-014, ADR-0016 | `crates/bp-doc`, `crates/bp-exp/src/doc.rs`, `crates/bp-app/src/doc.rs`, `docs/schema/` | done (UI checked by type-check and build only) |
+| Headless runs: `bp` CLI (simulate, batch, export, import, schema); manifest batches on a bounded thread pool, identical output at any thread count | SIM-014 (CLI part), SIM-016, SIM-018, SCN-013 (`list` only) | `crates/bp-exp`, `crates/bp-cli` | done (worker pool, ADR-0013, not yet) |
 | Sionna RT adapter and container | RF-016 | `crates/bp-adapt-sionna`, `engines/sionna` | deferred (ADR-0009) |
 | Svelte front end: 2D and 3D map, toolbar, panels | VIEW | `app/src` | partial |
 
-**Not built yet:** NSGA; the bundled store (STO-001); the worker pool (ADR-0013); any export (INT-007, INT-012 to INT-014); the scenario document and JSON Schema (INT-010); native P.1812 or ITM propagation (RF-024); vehicles, simulation and replay.
+**Not built yet:** NSGA; the bundled store (STO-001); the worker pool (ADR-0013); schema migration between major versions (INT-010); optimiser settings typed in the document; native P.1812 or ITM propagation (RF-024); blue vehicles, convoys and weather; campaign levels (THR-009 to THR-016); A6 swarms.
 
 The architecture page's "Status at 30 Nov 2026" lists an NSGA-II optimiser, MuJoCo backends, Monte Carlo and a learning environment. None of these are in this repository, so treat that list as out of date.
 
-## Current component: areas of interest + PSO placement optimiser on PostGIS + TimescaleDB (all steps built; hand checks in the app outstanding)
+## Current component: drone-wave simulation with jamming (all steps built; hand checks in the app outstanding)
 
-**Goal:** the user adds several areas of interest (AoIs), each with its own keep-out buffer, and edits the generated keep-out shapes if needed. They then set up and run the placement optimiser from a panel at the bottom left of the map, and get back the best placement. Every iteration is recorded in a TimescaleDB hypertable, and the result can be saved as real RF nodes. This is the first slice of OPT-014 to OPT-016 and the first use of the run store in ADR-0008.
+**Goal:** red FPV (multirotor) and fixed-wing drones fly at the protected asset in waves. The jam radios on the map act on the links each drone depends on, and each drone reacts to losing a link as its autonomy level dictates. Many seeded trials give P(protect) with an interval. One or more trials are recorded in TimescaleDB and replayed on the map.
 
-**Decisions (Seb, 1 Dec 2026):**
-- An AoI is a polygon with a buffer in metres, which can be 0. The buffer is a **keep-out**: nodes may not be placed inside it. Coverage is measured over the AoI itself.
-- The keep-out polygon is generated from the buffer, then stored and **editable**: vertices can be moved, added and removed. Any number of AoIs is allowed, each with its own buffer.
-- The **Add AoI** button and the **setup and run panel** float over the bottom-left corner of the map.
-- The PSO as specified (OPT-014, OPT-015) is enough for now. It will be extended or replaced later, so it sits behind an `Optimiser` trait, and the fitness sits behind an `Objective` trait.
+**Decisions (Seb, 2 Dec 2026):**
+- Scope: a single run, replay and Monte Carlo P(protect). Levels and campaign come later.
+- Target: layers with the `asset` role, with a standoff radius set in the simulation settings. With no asset layer, the areas of interest are used.
+- Link model: the full analog and digital curves (RF-027, RF-028): FM capture, packet error per rate step with a sharp threshold, rate steps, throughput and latency. All are user-settable data labelled generic (RF-029).
 
-Do one step per session.
+- [x] **0. ADR-0014, the simulation core** *(done 2 Dec 2026)*. In-process engines run on one fixed-step, multi-rate clock, and the ADR writes down the quantities each engine exchanges. Closes C1 for this slice.
+- [x] **1. Link model** (`bp-sim/src/link.rs`) *(done 2 Dec 2026)*. Tests: V-1 (4.24 km), V-2 (+7.5 dB), V-5 (−3 dB; 0.1 time in band), V-11 (+3 dB), FM capture, and digital rate steps with processing gain.
+- [x] **2. Vehicle models** (`vehicle.rs`) *(done 2 Dec 2026)*. Point-mass multirotor and bank-to-turn fixed-wing, behind `Physics`. Tests: turn radius V²/(g·tan φ) within 5 %, never below stall, a multirotor stops on its waypoint, and it holds station in wind.
+- [x] **3. Drones and engine** (`drone.rs`, `engine.rs`) *(done 2 Dec 2026)*. Six generic profiles: FPV A0, A1, A4 and A5 (fibre); fixed-wing A2 (GNSS) and A3 (inertial fallback). Tests:
+  - V-4: burn-through on the way home, at the analytic distance within one RF step.
+  - V-7: the A5 drone is unaffected by jamming.
+  - A0 is stopped by jamming, while A4 switches to terminal homing and leaks.
+  - V-6: the same seed gives an identical trial.
+- [x] **4. Monte Carlo** (`montecarlo.rs`) *(done 2 Dec 2026)*. Tests: the Wilson interval against a hand value, and identical trials and summary on 1 and 4 threads (SIM-016).
+- [x] **5. Store** (migration `0012_sim.sql`, `bp-store/src/sim.rs`) *(done 2 Dec 2026)*.
+  - New `sim_sample` hypertable on simulated time, and a `sim_event` table.
+  - `list_runs` and `fail_unfinished_runs` now take the experiment kind, so a running simulation is not marked failed when optimiser runs are listed.
+- [x] **6. App command** (`bp-app/src/sim.rs`) *(done 2 Dec 2026)*: `simulate`, `cancel_simulation`, `list_sim_runs`, `sim_trace` and `drone_profiles`. Only one simulation runs at a time, and it is independent of the optimiser.
+- [x] **7. Simulate panel** *(built 2 Dec 2026; check by hand in the app)*. It sits in the bottom-left overlay under "Optimise placement".
+- [x] **8. Replay** *(built 2 Dec 2026; check by hand in the app)*. `ReplayBar.svelte` at the bottom of the map, plus map layers for tracks, operators and drones coloured by state.
 
-- [x] **1. Add TimescaleDB to the dev store.** *(done 1 Dec 2026)*
-  - Change the image in `docker/compose.yml` to one that ships PostGIS and TimescaleDB.
-  - Add `0009_timescale.sql` (new) with `CREATE EXTENSION IF NOT EXISTS timescaledb`.
-  - Add a note to the ADR-0008 design notes.
+## Previous component: areas of interest + PSO placement optimiser (done 1 Dec 2026)
 
-  *Done when:* a fresh volume applies every migration, `cargo test -p bp-store` passes, and `pg_extension` lists `postgis` and `timescaledb`. (STO-002)
-- [x] **2. Store AoI keep-outs so they can be edited (back end).** *(done 1 Dec 2026)*
-  - `0010_aoi_keepout.sql` (new) adds `keepout geometry(MultiPolygon, 4326)` and `keepout_edited boolean` to `user_feature`, and backfills them from `ST_Buffer`.
-  - `crates/bp-store/src/mission.rs` gets three behaviours:
-    - Setting the buffer regenerates the keep-out. If the keep-out was edited by hand, it refuses unless forced.
-    - A buffer of 0 means no keep-out.
-    - New `update_keepout` validates the geometry and marks the keep-out as edited.
-  - `keepout_zones` and `keepout_violation` read the stored column instead of buffering on the fly.
-  - Tauri commands: `set_layer_role` (gains `force`; used instead of a separate `set_aoi_buffer`), `update_keepout` and `regenerate_keepout`.
-
-  *Done when:* store tests cover buffer 0, buffer 100 m (the zone contains the AoI), a hand edit surviving, and a refused regeneration without force.
-- [x] **3. Add the bottom-left overlay with the Add AoI button and the AoI list.** *(built 1 Dec 2026; check by hand in the app)*
-  - New `app/src/lib/panels/MissionOverlay.svelte`, placed bottom left inside the map canvas.
-  - **Add AoI** starts the area sketch in `draw.ts` and saves the result as a new user layer with role `aoi`, buffer 0 and the name "AoI n".
-  - Each AoI row shows its name, a buffer (m) input, show or hide, select and delete. If the keep-out was edited, the row asks before overwriting it.
-
-  *Done when:* two AoIs with different buffers survive a project reload.
-- [x] **4. Edit the vertices of AoI and keep-out polygons.** *(built 1 Dec 2026; check by hand in the app)*
-  - New `app/src/lib/map/vertexEdit.ts`, following the handle pattern in `siteEdit.ts`:
-    - drag a vertex to move it
-    - drag a midpoint handle to add a vertex
-    - Alt-click or Delete removes a vertex (at least 3 must remain)
-    - Enter commits and Esc cancels
-  - Committing calls `update_feature` for the AoI and `update_keepout` for the keep-out. Works in 2D only.
-
-  *Done when:* edits to both polygons persist after a reload, the row shows "edited", and "Regenerate from buffer" restores the generated shape.
-- [x] **5. Add the run schema in TimescaleDB.** *(done 1 Dec 2026)*
-  - `0011_runs.sql` (new) adds plain `experiment`, `run` and `job` tables, and an `opt_iteration` hypertable with the columns `run_id`, `iter bigint`, `best_fitness`, `coverage`, `nodes_on` and `best_layout jsonb`.
-  - `crates/bp-store/src/runs.rs` (new) holds the matching functions to create, append, list and read.
-
-  *Done when:* a round-trip test writes 100 iterations and reads them back in order. (STO-004, STO-006)
-- [x] **6. Build the problem and the coverage objective.** *(done 1 Dec 2026)* New pure crate `crates/bp-opt` with no I/O.
-  - `Problem` holds:
-    - reception points on a `bp_rf::Raster` grid inside each AoI, each tagged with its AoI
-    - the threshold and receiver height
-    - the site bounding box
-    - the keep-out polygons
-    - K and the radio archetype
-  - `evaluate(layout)` returns total and per-AoI coverage, plus coverage at ±10 dB. It reuses `bp_rf::path_loss_db`.
-  - Defines the `Objective` and `Optimiser` traits.
-
-  *Done when:* on a flat DEM, one omni node gives the expected coverage radius to within one cell. (OPT-016)
-- [x] **7. Write the particle swarm optimiser behind `Optimiser`.** *(done 1 Dec 2026)*
-  - Each particle holds K × (lon, lat, on/off), and fitness is f = a1·coverage + a2·(K − M)/K.
-  - Inertia falls from 0.9 to 0.4, and c1 = c2 = 1.05; all can be configured (O1).
-  - Positions are clamped to the site, and keep-outs are enforced.
-  - The random generator is seeded, so the same seed gives the same result.
-  - A callback runs on every iteration.
-
-  *Done when:* test V-28 passes, and the same seed gives an identical result. (OPT-014, OPT-015, SIM-016)
-- [x] **8. Add the setup and run panel in the bottom-left overlay.** *(built 1 Dec 2026; back end checked on a real site, panel checked by type-check and build only)*
-  - Fields: archetype, K, a1, a2, threshold, iterations, swarm size and seed, with **Run** and **Cancel** buttons.
-  - New `crates/bp-app/src/opt.rs` provides `optimise_placement`. It loads the DEM, the AoIs and the keep-outs, and creates the experiment and the run. It runs the PSO on a blocking thread, writes every iteration to `opt_iteration` and emits progress events.
-  - The best layout appears as ghost nodes with a per-AoI coverage table. **Save as nodes** creates them through `create_node`.
-
-  *Done when:* a real site with two AoIs finishes in a few minutes, and no node lies inside a keep-out.
-- [x] **9. Show results from the store.** *(built 1 Dec 2026; check by hand in the app)* The panel lists past runs. Choosing one draws its convergence plot and best layout from `opt_iteration` (SIM-013).
-
-  *Done when:* reopening the project shows the same plot and layout.
+All nine steps are built; the details are in the log below. **Still to check by hand in the app:** the AoI overlay, the vertex editor, the optimiser panel, the amber markers and Save as nodes.
 
 Keep the reception grid coarse at first, around 50 × 50 points per AoI. Each evaluation runs one terrain profile per point per node, so the grid size drives the runtime.
 
 ## Deferred or waiting on a decision
 
-- **O6, from Seb:** area-of-interest priority weights (OPT-019), the power and supply cost term (OPT-020) and per-area reporting (OPT-021). They wait until the formulation is supplied; step 6 tags each reception point with its AoI, so weights can be added there.
+- **O6, from Seb:** mostly answered on 5 Dec 2026 (D23, D24, D29). The formulation is in [Optimisation problems](Optimisation%20problems.md) (P4). Still open: default weights between layering, depth, power and diversity, and the layering margin per band (proposals there).
+- **Open from 5 Dec 2026** (defaults proposed in [Optimisation gaps and questions](Optimisation%20gaps%20and%20questions.md)):
+  - O8: where time-to-effect comes from.
+  - O9: whether a slot can change band during a mission.
+  - O10: the duty-cycle assumption for endurance.
+  - O11: the format for importing measured data.
+  - Y1: confirm the reference pattern and isolation constants against ITU-R F.1336-5 and M.2244.
+  - O12: default thresholds for distinct alternative layouts, and how many to return.
+  - The tier of JAM-011 (S, P3) against OPT-029 (F, later), which overlap.
 - **O1:** default PSO parameters. Start with the defaults above, then compare at P3.
 - **S2:** default recording level per run type. For now an optimiser run records one row per iteration (best so far), not every particle.
 - Later optimiser work: NSGA-II and NSGA-III (OPT-003), the exact max-coverage seed (OPT-011), the scenario ensemble (OPT-012), PSO against NSGA (OPT-017), and the worker pool (ADR-0013).
 
 ## Queued next
 
-1. **Export the RF placement as GeoJSON (INT-014),** applied to the optimised layout, with INT-013 units and EGM2008 ellipsoidal heights (INT-012; the geoid grid needs an ADR first under INT-006).
-2. **Bundled store spike (STO-001, ADR-0008 kill criterion):** PostgreSQL with PostGIS and TimescaleDB started per user on Windows and Linux without administrator rights.
-3. **Native P.1812 or ITM propagation (RF-024)** behind the same interface as `bp-rf`, so the optimiser gains realism without changing its code.
+Proposed order after the 5 Dec 2026 requirements (v2.5); Seb to confirm or reorder.
+
+1. **Attenuation slider (VIEW-008)** and **height "Z" slider (VIEW-009)**, added to the requirements on 4 Dec 2026. VIEW-008 is one extra loss term in `bp_rf::received`, recorded in run settings and applied by the optimiser and the simulation when set. VIEW-009 is mostly UI: `rx_height_m` already exists in `CoverageSettings`; it adds the AMSL slice and a per-level cache.
+2. **Physical consistency foundation (PHY-001 to PHY-008):** a pure `bp-phys` crate with unit-typed quantities and the equation register's first equations, each with its oracle test (PHY-008). Then fix the audit findings in [Physics model and governing equations](Physics%20model%20and%20governing%20equations.md), section 2:
+   - A1: check derived values on import (V-47).
+   - A2: gain against beamwidth (V-48).
+   - A4: per-slot efficiency, idle draw and duty cycle (V-51).
+   - A5: Shannon bound and derived processing gain (V-53).
+   - A7: derived multirotor and fixed-wing limits (V-55).
+3. **Node and slot designs (JAM-017 to JAM-022):**
+   - A design editor with saved designs and generic templates.
+   - Elevation patterns and downtilt (RF-031).
+   - Co-site isolation and alerts (V-50).
+   - Building power set by hand, singly or by area (PWR-013 to PWR-015).
+4. **Layering in the optimiser (OPT-022 to OPT-028):**
+   - Band plan and threat-derived band weights (THR-020, THR-021).
+   - Summed-power layering over areas (V-49), and depth along approaches (V-54).
+   - Power as a weighted trade, diversity penalty, fixed bearings as variables, co-site constraint.
+   - Design inventory per run (tickbox, exact or maximum counts, budget type) and joint design-to-site assignment (OPT-031, OPT-032, OPT-035; V-57 to V-59).
+   - A user-set number of distinct alternative layouts, each explained, as a decision aid (OPT-030, OPT-033; V-56); per-node alternative sites (OPT-034).
+   - Then the exact candidate-site solver (OPT-011) on the same objectives.
+5. **Bundled store spike (STO-001, ADR-0008 kill criterion):** PostgreSQL with PostGIS and TimescaleDB started per user on Windows and Linux without administrator rights.
+6. **Native P.1812 or ITM propagation (RF-024)** behind the same interface as `bp-rf`, so the optimiser gains realism without changing its code.
 
 ## Log
 
@@ -176,4 +161,160 @@ Keep the reception grid coarse at first, around 50 × 50 points per AoI. Each ev
     - **Not yet exercised in the running app:** the panel, the live progress, the amber markers and Save as nodes. Do that first next session, together with the step 3 and 4 checks.
   - **Environment note.** Docker Desktop hung (its API returned 500) after the Sionna build and had to be restarted. Sionna is set aside for now: its image points Dr.Jit at the x86-64 `libLLVM` path, so it fails on Apple Silicon.
   - **Next:** the queued INT-014 GeoJSON export of the optimised layout, or O6 (AoI weights, power term) once Seb supplies the formulation.
+- **2 Dec 2026, drone-wave simulation (steps 0 to 8) done:**
+  - **Seb's decisions:** see the current component above (scope, target, full link curves).
+  - **Model** (new pure crate `bp-sim`; ADR-0014):
+    - Each RF step (2 Hz by default) evaluates every link of every flying drone from its current position.
+    - Receivers: the command link and GNSS are received on the drone, and video at the operator, who stands at the launch point. So jamming near the asset hits the command link hardest, and burn-through falls out of the geometry.
+    - J/S per RF-002. Barrage power is spread over its band, and a sweep counts its time in band (RF-003). Jammers are summed in linear power.
+    - Analog links use FM capture and a quality curve. Digital links use processing gain (hopping, GNSS), sharp packet-error curves per rate step, throughput and latency.
+    - A link is up with probability equal to its quality (RF-006). After its failsafe timer the profile's response applies (THR-003, FLT-010): hover or loiter, return to launch, land, crash, inertial navigation with drift, or autonomous terminal homing.
+    - Wind is constant. Height is held above ground.
+  - **Generic profiles**, labelled generic (LEG-002, T10):
+    - A0: FPV with analog video and a fixed 868 MHz command channel. Crashes on link loss.
+    - A1: FPV with a hopping command link and digital video. Lands or crashes on link loss.
+    - A4: FPV with the same links as A1, but switches to terminal homing on link loss.
+    - A5: fibre-optic FPV with no RF links.
+    - A2: fixed-wing on GNSS waypoints. Loiters while GNSS is lost.
+    - A3: fixed-wing that falls back to inertial navigation, drifting 0.5 m/s.
+  - **Scoring:**
+    - P(protect) counts trials in which no RF-addressable drone came within the standoff, with a Wilson 95 % interval. RF-immune leakage is reported as a separate residual (THR-015).
+    - Every failsafe is attributed to **jamming** only if the link would have held without jamming at that moment; otherwise it is attributed to **range or terrain**. This was added after the real-site run below showed terrain cutting video links with no jammer present.
+  - **Store:**
+    - Run kind is `simulation`. The summary, the per-trial counts and the per-drone outcomes of the recorded trials go in `run.result`.
+    - Samples go to the `sim_sample` hypertable, and the event log to `sim_event`.
+    - Only the first *Replayable* trials (default 1) keep traces (S2).
+  - **UI:**
+    - The Simulate panel holds the drone types and counts, bearings, spread, jitter, launch distance, spacing, optional height and speed overrides, standoff, duration, wind, operator height, trials, seed and the number of replayable trials.
+    - It shows P(protect), a per-drone-type table (leaked, stopped by jamming, lost to range, held off), the outcomes of the replayed trial, the model card and past runs.
+    - The replay bar has play, pause, step, 1–64× speed, a scrubber and the event log. On the map, drones are coloured green (flying), purple (link down), orange (autonomous), yellow (hover or return), grey (down) and red (leaked), with operators as red-ringed dots.
+  - **Verified:**
+    - `cargo test --workspace` passes with the database connected and nothing skipped: 15 `bp-sim` tests, and the new `sim_trace_round_trip` store test.
+    - Clippy is clean.
+    - `npm run check` reports 0 errors and `npm run build` succeeds.
+    - The opt-in `sim_e2e` passed on Seb's real site, which has two AoIs, no asset layer and two portable jammers. The wave was 6 drones, one of each profile, from 2.5 km on 3 bearings, 40 trials, in about 0.1 s:
+      - With **no jammers**, A1 is lost 40/40 and A0 20/40, all attributed to range or terrain (the operator's 2 m antenna loses video behind terrain). Nothing is credited to jamming.
+      - With the **project's jammers**, A0 leaks 7/40.
+      - With a **strong generic 4-band jammer** added at the target, A0 leaks 0/40 (40 by jamming) and A2 is held off 40/40 by GNSS denial. A3, A4 and A5 still leak, as the autonomy ladder says they should.
+      - P(protect) stays 0 because of the A3 and A4 drones, which is the "honest limit of jamming" (ConOps L6).
+    - Rerun it with `BP_SIM_PROJECT=<id> cargo test -p bp-app -- --ignored --nocapture sim_e2e`.
+    - **Not yet exercised in the running app:** the Simulate panel, the replay bar and the map layers.
+  - **Next:**
+    - Check the panel and replay by hand: give a layer the asset role, place a jammer node, run 50 trials, scrub.
+    - Then either the queued INT-014 export, or levels L1 to L8 as data files (THR-009, THR-010).
+- **4 Dec 2026, launch sites and placement siting:**
+  - **Request (Seb):** define launch sites, or attack directions when the launch sites are outside the boundary. In placement, reward sites with power (known or inferred) and height, such as a tall building with power or a substation, and penalise trees; one run had put a node in trees.
+  - **Launch sites** (THR-008):
+    - New user-layer role `launch` (migration `0013_launch_role.sql`), with no keep-out buffer. Add one with **+ Launch site** in the Simulate panel (click the map), or give any drawn point the role "Drone launch site" in Properties. They appear in the new "Drone launch sites" layer group, in red.
+    - Each wave now has an origin: **threat directions** (bearing, spread, distance, as before) or **launch sites**. A launch-site wave uses the ticked sites in turn (none ticked means all) with a random scatter (default 30 m). The operator stands at the launch point, as before. Several waves can be set up, each with its own start time.
+    - A launch site outside the site extent is refused with a message to use a threat direction instead. A drawn area launches from the middle of its outline.
+    - Test: `launch_sites_are_used_in_turn` (sites used in turn within the scatter, the site filter, and an error when a launch-site wave has no sites).
+  - **Placement siting** (OPT-020, `bp-opt/src/siting.rs`):
+    - Buildings, power features and tree areas from OSM are rasterised once over the site at about 10 m cells into roof height, a power credit and tree cover.
+    - **Height:** a node on a building stands on its roof, so its antenna height is the radio height plus the building height (9 m when OSM has none). This raises coverage through the propagation model rather than through a bonus. It can be switched off ("Nodes on roofs").
+    - **Power:** generic credits per OSM `power` tag: substation, plant and generator 1.0; transformer 0.9; building (mains inferred) 0.7; minor line and pole 0.6; cable 0.5; line 0.3; tower 0.2. Full credit within 30 m, falling to none at the reach (default 300 m; buildings reach only 50 m).
+    - **Trees:** wood and forest 1.0, tree row 0.6, scrub 0.3.
+    - Fitness is now a1·coverage + a2·(K − M)/K + a3·power − a4·trees, with power and trees averaged over the switched-on nodes. Defaults: a3 = 0.1, a4 = 0.2. The keep-out penalty is now a1 + a2 + a3 + a4 + 1 per node, so it still outweighs everything else.
+    - The Optimise panel has fields for the power weight, tree penalty, power reach and roofs, and the result lists each node's roof height, power credit and tree cover. The model card states the credits and feature counts.
+    - Test: `siting_power_trees_and_roofs` (a substation site gets full credit, which halves at 165 m; trees are penalised; a 30 m roof raises coverage).
+  - **Fix found on the way:** the real-site `sim_e2e` credited one A0 loss to jamming with no jammers present. A marginal link (quality around 0.6) can draw several downs in a row on its own, and the old test ("would be up more than half the time without jamming") then blamed jamming. Jamming is now the cause only when it takes away more link quality than range and terrain do, so it is never the cause without jammers in band.
+  - **Verified:**
+    - `cargo test --workspace` passes with the database connected and nothing skipped (16 `bp-sim`, 4 `bp-opt`, 5 store tests). Migration 13 is applied. Clippy shows only the existing `bp-terrain` warning.
+    - `npm run check` reports 0 errors and `npm run build` succeeds.
+    - `placement_e2e` on Seb's site: 100 % coverage with 1 node, which landed on a 9 m building with full power credit and no trees (0.7 s).
+    - `sim_e2e` on Seb's site: with no jammers, nothing is credited to jamming. A strong 4-band jammer at the target takes A0 from 5/40 leaked to 0/40 and holds A2 off 40/40. A3, A4 and A5 still leak.
+    - **Not yet exercised in the running app:** + Launch site, the per-wave origin and site ticks, and the new Optimise fields and site table.
+  - **Environment note:** Docker Desktop hung again and `docker desktop restart` hung with it. Quitting the hung `com.docker.backend` and reopening Docker fixed it; PostGIS came back on 55432 and Sionna stays stopped.
 
+- **4 Dec 2026, node height (Z) and moving optimised nodes:**
+  - **Request (Seb):** move nodes after the optimiser places them; give nodes a Z, such as a node on top of a building, and check whether the optimiser accounts for it.
+  - **Found:** the optimiser already put nodes on roofs (siting, above), but a node stored only its mast height. "Save as nodes" dropped the roof, the drone simulation ignored it, and live coverage lifted a node only because the building raster happened to lie under it. Saved nodes could be dragged (2D, Select); the amber result markers could not.
+  - **Decisions (Seb, 4 Dec 2026):**
+    - Node height = **mount + mast**. The mount (`mount_m`) is the structure the node stands on, such as a roof; 0 on the ground. JAM-014 limits the mast only. The antenna is `mount_m + height_agl_m` above the terrain (`Node::antenna_agl_m`). INT-012's `height_agl_m` export property will be this sum.
+    - Amber markers can be dragged before saving, and the layout is rescored on drop.
+  - **Model** (`bp-world`): `mount_m` with a serde default of 0, so stored specifications load unchanged (no migration); validated 0 to 500 m.
+  - **Propagation** (`bp-rf::path_loss_db`): the transmitter now stands at terrain + its full antenna height, not on top of the building raster. Coverage, the optimiser and the simulation follow one rule. Receivers still stand on the surface.
+  - **Mount source:** for a mast, it is the tallest OSM building under the point (`Store::building_height_at`; 9 m when untagged, as in siting). It is set on create, on move (including while dragging, for live coverage) and on "Save as nodes" (0 when the run had "Nodes on roofs" off). Vehicles and aircraft stay at 0. It can be edited in the node editor ("Mount / roof", with "from building"); moving the node resets it to the building under the new position.
+  - **Simulation:** jammers use the antenna height, so a jammer on a roof is simulated on the roof.
+  - **Editing a layout:** `score_layout` rescores a hand-edited layout with the run's settings against the project as it is now. Nothing is stored. The panel shows the new coverage and the fitness change, and has Reset. Save as nodes uses the edited positions.
+  - **Behaviour change:** a node stored before today has mount 0. Live coverage used to lift such a node onto a roof under it, and now leaves it on the ground until it is moved or "from building" is pressed.
+  - **Verified:**
+    - `cargo test --workspace` passes with the database connected (new: the mount limit and old specs loading; a roof transmitter in a building raster).
+    - `placement_e2e` passes on both dev projects: rescoring the best layout reproduces its fitness exactly, and moving the nodes about 220 m north lowers it (1.067 to 1.022 and 1.067 to 1.037).
+    - `npm run check` reports 0 errors and `npm run build` succeeds. Clippy reports nothing new.
+    - **Not yet exercised in the running app:** dragging amber markers, the rescored panel line, the Mount field and "from building".
+- **4 Dec 2026, launch-site default, reactive routing, geoid, scenario document and headless batch** (Seb's decisions today: routing reactive only; config = a first slice of the scenario document; batch = CLI and manifest first, worker pool later; geoid cached per project; launch sites the default origin):
+  - **Requirements:** VIEW-008 (attenuation slider as a weather proxy) and VIEW-009 (height slider, stepped level by level) added with V-45 and V-46; queued above.
+  - **Launch sites:** they were working, but every wave started on "threat directions". Waves now follow the launch sites whenever the project has any, unless the user picked the origin by hand; deleting the last site switches them back.
+  - **Routing** (`bp-sim`): each drone weaves through seeded waypoints and knows nothing of the jammers. When J/N on a receiver on the drone reaches the profile threshold, it turns 60° to a random side, switches side if J/N rises faster, goes round the area ahead and remembers it. The A5 fibre drone never evades. Routing draws come from a per-drone stream, so the other draws are unchanged. Tests: corridor, detour (mean closest approach about 310 m against 140 m flying direct) and seeding; V-4 flies direct.
+  - **Geoid** (ADR-0015): N = 45.28 m at the Sussex site and 20.34 m at Dnipro. V-40 against an independent reference is still to do.
+  - **Scenario document** (`bp-doc`, ADR-0016): schema 0.1.0 in `docs/schema/`.
+    - In the app: "Import scenario…" on the toolbar (adds nodes, layers and launch sites, and takes over the simulation settings); "Export placement" in RF nodes; "Export scenario" in Simulate; "Export" on an optimiser result (with hand edits).
+    - Files go to Downloads.
+  - **Headless** (`bp-exp`, `bp-cli`): the simulation pipeline moved out of `bp-app` into `bp-exp`, and the app calls it. Commands: `bp simulate`, `bp batch` (manifest `list`, `summary.csv`, one output document per sample), `bp export`, `bp import`, `bp schema`. A35 is amended: `bp-exp` and `bp-cli` use the store too.
+  - **Verified:**
+    - `cargo test --workspace` passes; clippy is clean apart from the existing `terrarium.rs` warning.
+    - `npm run check` reports 0 errors and `npm run build` succeeds.
+    - `sim_e2e` passes on Dnipro.
+    - `doc_roundtrip_e2e` passes on both dev projects: Z = AMSL + N to 2 mm, and the app's inputs and the document's give identical summaries. Export → import into a scratch project → export gives the same features apart from ids.
+    - `bp batch` over 3 samples gives a byte-identical `summary.csv` at `--threads 1` and `--threads 8`. 800 trials take 0.5 s on 8 threads (release build).
+  - **Not yet exercised in the running app:** the new buttons and the import notice; whether the Downloads save works on Windows and Linux.
+  - **Worth a look:** with the current Dnipro nodes and the test waves, P(protect) is 0 (one RF drone leaks in every trial). The app and the CLI agree, so this is the scenario, not the pipeline. Check the nodes' coverage of the approach routes in the app.
+- **5 Dec 2026, export fix, Import and Export menus:**
+  - **Export bug (Seb):** export did nothing on the Zaporizhzhia site (`0b4794b2…`). That project's terrain was loaded before ADR-0015, so it had a DEM but no geoid raster, and the export stopped with "reload the terrain". The error only showed in the status bar, which hides overflow and styles every notice red.
+    - Fix: `layers::ensure_geoid` clips EGM2008 into the project on the first export that needs it (from the cached grid; downloaded once if not cached); `Store::has_geoid`. Ignored test `geoid_backfill` (env `BP_GEOID_PROJECT`) passes on that project, which now has its geoid.
+  - **Import ▾ and Export ▾ menus** on the toolbar replace the separate buttons (the Export on an optimiser result stays, as it is per run):
+    - Import: map layers; scenario added to the site; scenario replacing the site's nodes, areas, assets and launch sites (second click to confirm); simulation settings only (new command `scenario_settings`, takes a scenario document or a bare settings JSON).
+    - Export: RF node placement; optimised layout (the selected run, with hand moves); full scenario; simulation settings as JSON (the form `bp export --settings` and batch `params` take).
+    - Outcomes show in a toast over the map: successes fade after 8 s, failures stay until dismissed.
+  - **VIEW-008 (attenuation slider) and VIEW-009 (Z slider)** are still queued, not built; Seb looked for the slider in the app.
+  - **Discussed:** simulation-in-the-loop placement over a scenario ensemble, and where RL (PufferLib) fits. Followed up in the entries below.
+- **5 Dec 2026, optimisation problems, physics audit, requirements v2.5 (docs only, no code changed):**
+  - **New pages:**
+    - [Optimisation gaps and questions](Optimisation%20gaps%20and%20questions.md): 12 gaps and 18 questions, now holding Seb's answers, what each changed and what is still open.
+    - [Optimisation problems](Optimisation%20problems.md): P1 to P10 with notation; P4 is the core problem.
+    - [Physics model and governing equations](Physics%20model%20and%20governing%20equations.md): the equation register (EQ-*). It classifies each quantity as an independent input, a derived quantity or a constrained input, and audits the code (A1 to A12).
+  - **Seb's decisions (D23 to D29):**
+    - D23: layering is the summed in-band jamming power over each area of interest and in depth along the approaches.
+    - D24: power against layering is a weighted trade, with a penalty for putting nodes on the same building or power source.
+    - D25: directional antennas hold a fixed bearing.
+    - D26: configuration is constrained by physics: with V = IR, a user cannot set all of V, I and R.
+    - D27: node and slot designs are configurable and saved, starting from generic templates.
+    - D28: survivability is an objective later.
+    - D29: the band plan is fixed ranges the user supplies, with the bands to deny and their weights derived from the threat mix.
+  - **Research for Q7 (which strategy goes with which antenna type):** a convention, not hardware. The limits are the amplifier's instantaneous bandwidth and the antenna's operating band, and a follower needs a receiver on the node (JAM-019).
+  - **Requirements v2.5:**
+    - New section 14b, PHY-001 to PHY-008.
+    - New: JAM-017 to JAM-022, PWR-013 to PWR-017, THR-020, THR-021, RF-031, RF-032, OPT-022 to OPT-029.
+    - Amended: JAM-001, JAM-002, JAM-013, PWR-001, VEH-007, VEH-008, OPT-019, OPT-020.
+    - Terms added: layering, slot, band plan, time-to-effect, derived quantity.
+    - Decisions D23 to D29; open items O8 to O11 and Y1; O6 partly closed; M1 updated.
+    - V-47 to V-55 added, each with a hand-checked figure.
+  - **Other pages:**
+    - Architecture v2.5: function F19 (physics library), principle A38 (physics is code, configuration is input), node and slot designs and the band plan in the data model, the layering, co-site and power models, decisions D23 to D29.
+    - ConOps v2.5: node designs, layering, power trade and building power.
+    - The overview page links the new pages.
+  - **Main audit findings** (the code accepts physically inconsistent configurations):
+    - The scenario import ignores `tx_power_dbm`, `eirp_dbm` and the heights even when they contradict the inputs.
+    - Antenna gain is independent of beamwidth.
+    - Power draw has one efficiency, no idle draw and no duty cycle.
+    - Digital rate steps are not bounded by the Shannon limit, and processing gain is a free input.
+    - The vehicle speed, tilt and endurance limits are free inputs, although VEH-007 asks for mass, thrust and drag.
+  - **Next:** Seb to confirm the order of "Queued next" and the open items O8 to O11.
+- **5 Dec 2026, alternatives, design inventory and node design (docs only, no code changed):**
+  - **Seb raised:** the optimiser should find several placements, not one. The best site for a node depends on its slot configuration. Node design belongs in the optimisation too.
+  - **Checked against the requirements first.** The Pareto set gives trade-offs, not near-equal alternatives; nothing set per-design counts or assigned designs to sites jointly; JAM-011 conflicted with OPT-026.
+  - **Seb's answers (D30 to D33):**
+    - "N" means any user-set number.
+    - Layouts differ in node designs and locations, power draw, and coverage on a band.
+    - Per run: tick which designs to use, set exact or maximum counts, and pick the budget type.
+    - JAM-011 stays, bounded by section 14b.
+    - The optimiser is a decision-assistive tool.
+  - **Requirements v2.5 additions:**
+    - OPT-030 (decision aid), OPT-031 (design inventory), OPT-032 (budget type), OPT-033 (distinct alternatives), OPT-034 (per-node alternatives, Should), OPT-035 (joint assignment).
+    - Amended: JAM-011, JAM-017 (design cost), OPT-001, OPT-014, OPT-021.
+    - Terms: alternative layout, design inventory. Open item O12; V-56 to V-59.
+  - **Problems page v0.3:**
+    - New section 6a: inventory and budget constraints; joint assignment; distinct alternatives and how to find them; three levels of node design, with synthesis as a bilevel search and RL as the outer loop.
+    - The layering credit is now linear in power and capped at the requirement, which keeps it submodular. A hard threshold is not, because two weak jammers can cross it together.
+  - **Other pages:** the gaps page has G13 to G16; the architecture page has D30 to D33 and new data-model rows; the ConOps DRM-0300 thread is updated.
