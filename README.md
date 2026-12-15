@@ -114,7 +114,7 @@ This project is licensed under the PolyForm Noncommercial License 1.0.0 — see 
 
 ## What this means for you:
 
-• Free for personal and noncommercial use: You are welcome to use, study, fork, and modify this code for personal projects, education, research, charities, and non-profit initiatives.
-• No commercial use: You may not use, host, sell, or distribute this software (or any modified version of it) for commercial purposes or revenue-generating activities.
-• Keep the license intact: Any forks or redistributed copies must include this same license and attribution.
-If you are interested in using this project commercially, please open an issue or reach out to discuss licensing options.
+- Free for personal and noncommercial use: You are welcome to use, study, fork, and modify this code for personal projects, education, research, charities, and non-profit initiatives.
+- No commercial use: You may not use, host, sell, or distribute this software (or any modified version of it) for commercial purposes or revenue-generating activities.
+- Keep the license intact: Any forks or redistributed copies must include this same license and attribution
+- If you are interested in using this project commercially, please open an issue or reach out to discuss licensing options.
