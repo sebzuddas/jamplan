@@ -106,3 +106,15 @@ Batch results are identical at any `--threads` count.
 ## Platform status
 
 Windows 10/11 x64 is the primary target and Linux x64 the secondary. Development and testing so far have been on macOS; Windows and Linux are not yet verified.
+
+
+# License
+
+This project is licensed under the PolyForm Noncommercial License 1.0.0 — see the LICENSE file for the full legal text.
+
+## What this means for you:
+
+• Free for personal and noncommercial use: You are welcome to use, study, fork, and modify this code for personal projects, education, research, charities, and non-profit initiatives.
+• No commercial use: You may not use, host, sell, or distribute this software (or any modified version of it) for commercial purposes or revenue-generating activities.
+• Keep the license intact: Any forks or redistributed copies must include this same license and attribution.
+If you are interested in using this project commercially, please open an issue or reach out to discuss licensing options.
