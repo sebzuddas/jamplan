@@ -1,4 +1,4 @@
-# Bullet Proof
+# Jamplan
 
 An offline, map-based planning and simulation tool for RF and autonomous systems. Place RF nodes (comms relays and jammers) on real terrain, see predicted coverage and jamming, optimise their placement, and fly simulated drone waves against the layout. Everything runs on one laptop.
 
